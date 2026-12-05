@@ -5027,7 +5027,13 @@
             confirmLabel: nextActive ? 'Enable Account' : 'Disable Account',
             message: nextActive ? `Re-enable portal sign-in for ${u.email}?` : `Immediately block ${u.email} from signing in to the billing portal?`,
             onConfirm: async () => {
-              const data = await invokeAdminUsers({ action: 'update', user_id: u.id, is_active: nextActive });
+              const data = await invokeAdminUsers({
+                action: 'update',
+                user_id: u.id,
+                full_name: u.full_name || u.email,
+                role: u.role,
+                is_active: nextActive
+              });
               if (data.user) {
                 const idx = teamUsers.findIndex(x => x.id === u.id);
                 if (idx !== -1) teamUsers[idx] = data.user;
