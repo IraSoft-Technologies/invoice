@@ -3786,23 +3786,23 @@
             <table class="inv-table">
               <thead>
                 <tr>
-                  <th style="width:28px;" class="text-center">#</th><th>Description</th><th style="width:64px;">HSN/SAC</th><th style="width:54px;" class="text-right">Qty</th><th style="width:74px;" class="text-right">Rate</th><th style="width:58px;" class="text-right">Disc.</th><th style="width:76px;" class="text-right">Taxable</th>
-                  ${m.isIntraState ? `<th style="width:66px;" class="text-right">CGST</th><th style="width:66px;" class="text-right">SGST</th>` : `<th style="width:76px;" class="text-right">IGST</th>`}
-                  <th style="width:84px;" class="text-right">Amount</th>
+                  <th style="width:34px;" class="text-center">#</th>
+                  <th>Description</th>
+                  <th style="width:80px;">HSN/SAC</th>
+                  <th style="width:76px;" class="text-right">Qty</th>
+                  <th style="width:94px;" class="text-right">Rate</th>
+                  <th style="width:106px;" class="text-right">Amount</th>
                 </tr>
               </thead>
               <tbody>
                 ${m.lines.map((line, i) => `
                   <tr>
                     <td class="text-center">${i + 1}</td>
-                    <td><strong>${esc(line.description)}</strong></td>
-                    <td>${esc(line.hsnSac || '—')}</td>
-                    <td class="text-right">${esc(line.qty)} ${esc(line.unit)}</td>
-                    <td class="text-right">${esc(formatIndianNumber(line.rate))}</td>
-                    <td class="text-right">${line.discountAmount > 0 ? esc(formatIndianNumber(line.discountAmount)) : '—'}</td>
-                    <td class="text-right">${esc(formatIndianNumber(line.taxableValue))}</td>
-                    ${m.isIntraState ? `<td class="text-right">${esc(formatIndianNumber(line.cgstAmount))}<div style="font-size:9.5px;color:#64748B;">${line.cgstRate}%</div></td><td class="text-right">${esc(formatIndianNumber(line.sgstAmount))}<div style="font-size:9.5px;color:#64748B;">${line.sgstRate}%</div></td>` : `<td class="text-right">${esc(formatIndianNumber(line.igstAmount))}<div style="font-size:9.5px;color:#64748B;">${line.igstRate}%</div></td>`}
-                    <td class="text-right fw-700">${esc(formatIndianNumber(line.lineTotal))}</td>
+                    <td style="line-height:1.45;"><strong>${esc(line.description)}</strong></td>
+                    <td style="white-space:nowrap;">${esc(line.hsnSac || '—')}</td>
+                    <td class="text-right" style="white-space:nowrap;">${esc(line.qty)} ${esc(line.unit)}</td>
+                    <td class="text-right" style="white-space:nowrap;">${esc(formatIndianNumber(line.rate))}</td>
+                    <td class="text-right fw-700" style="white-space:nowrap;">${esc(formatIndianNumber(line.lineTotal))}</td>
                   </tr>
                 `).join('')}
               </tbody>
