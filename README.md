@@ -4,6 +4,7 @@ Custom GST Invoicing & Billing web application for **IraSoft Technologies** (`bi
 
 ## Files
 - `index.html` — Complete self-contained responsive billing application (Dashboard, Clients, Products/Services, Invoices, Quotations/Proforma, Credit Notes, Payments, GST Reports, A4 PDF/Print, UPI QR, and Admin **Team & Access** RBAC portal).
+- `logo.png`, `favicon.png`, `favicon.ico` — Official **IraSoft Technologies** logo and browser/mobile favicons.
 - `config.js` — Supabase Project URL and public publishable key.
 - `supabase-schema.sql` — PostgreSQL schema with `public.user_profiles`, `private.get_my_role()`, singleton `company_settings`, indexes, triggers, and RBAC RLS policies.
 - `supabase/functions/admin-users/index.ts` — Admin-only Edge Function (`verify_jwt: true`) to create, edit roles/active status, reset passwords, and delete users.

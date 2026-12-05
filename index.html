@@ -4,6 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>IraSoft Technologies — Billing &amp; GST Invoicing</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="favicon.png" />
+  <link rel="icon" type="image/x-icon" href="favicon.ico" />
+  <link rel="shortcut icon" href="favicon.ico" />
+  <link rel="apple-touch-icon" sizes="192x192" href="favicon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -1683,14 +1687,7 @@
        4. DEFAULTS, LOGO & SAMPLE DATASET
     ============================================================ */
     function getDefaultLogoSVG(primary, secondary) {
-      const p = esc(primary || '#1E3A8A');
-      const s = esc(secondary || '#0D9488');
-      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-        <rect x="2" y="2" width="60" height="60" rx="14" fill="${p}"/>
-        <path d="M16 20h10v24H16z" fill="#FFFFFF"/>
-        <path d="M31 20h15a6 6 0 0 1 6 6v3h-9v-2h-4v3.5l11 4.2a4 4 0 0 1 2.5 3.7V40a6 6 0 0 1-6 6H31v-7h12v-2.2l-11-4.1A4 4 0 0 1 30 29v-3a6 6 0 0 1 1-6z" fill="${s}"/>
-        <circle cx="21" cy="14" r="3" fill="${s}"/>
-      </svg>`;
+      return '<img src="logo.png" alt="IraSoft Technologies Logo" style="width:100%;height:100%;object-fit:contain;display:block;" />';
     }
 
     function createDefaultSettings() {
@@ -4629,7 +4626,7 @@
         ${tab === 'branding' ? `
           <div class="card"><div class="card-header"><h2 class="card-title">Logo Upload &amp; Brand Colors</h2></div><div class="card-body">
             <div class="summary-grid">
-              <div><div class="form-label" style="margin-bottom:8px;">Company Logo</div><div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:16px;"><div class="inv-logo" style="width:84px;height:84px;">${s.logoDataUrl ? `<img src="${esc(s.logoDataUrl)}" alt="Logo Preview" />` : getDefaultLogoSVG(s.primaryColor, s.secondaryColor)}</div><div style="display:flex;flex-direction:column;gap:8px;"><label class="btn btn-outline btn-sm" style="cursor:pointer;">Upload Logo (PNG / JPG / SVG / WebP)<input type="file" id="logo-file-input" accept="image/png,image/jpeg,image/webp,image/svg+xml" class="hidden" /></label>${s.logoDataUrl ? `<button class="btn btn-sm btn-ghost text-danger" type="button" data-action="reset-logo">Revert to Default Logo</button>` : `<span class="form-hint">Using built-in IraSoft Technologies vector mark.</span>`}</div></div></div>
+              <div><div class="form-label" style="margin-bottom:8px;">Company Logo</div><div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:16px;"><div class="inv-logo" style="width:84px;height:84px;">${s.logoDataUrl ? `<img src="${esc(s.logoDataUrl)}" alt="Logo Preview" />` : getDefaultLogoSVG(s.primaryColor, s.secondaryColor)}</div><div style="display:flex;flex-direction:column;gap:8px;"><label class="btn btn-outline btn-sm" style="cursor:pointer;">Upload Logo (PNG / JPG / SVG / WebP)<input type="file" id="logo-file-input" accept="image/png,image/jpeg,image/webp,image/svg+xml" class="hidden" /></label>${s.logoDataUrl ? `<button class="btn btn-sm btn-ghost text-danger" type="button" data-action="reset-logo">Revert to Default Logo</button>` : `<span class="form-hint">Using official IraSoft Technologies logo.</span>`}</div></div></div>
               <div class="form-grid">
                 <div class="form-group"><label class="form-label">Primary Brand Color</label><div style="display:flex;gap:8px;align-items:center;"><input type="color" id="set-color-primary-picker" value="${esc(s.primaryColor)}" style="width:44px;height:38px;border:1px solid var(--border-strong);border-radius:8px;padding:2px;background:#fff;" /><input class="input tabular" id="set-color-primary" value="${esc(s.primaryColor)}" /></div></div>
                 <div class="form-group"><label class="form-label">Secondary Accent Color</label><div style="display:flex;gap:8px;align-items:center;"><input type="color" id="set-color-secondary-picker" value="${esc(s.secondaryColor)}" style="width:44px;height:38px;border:1px solid var(--border-strong);border-radius:8px;padding:2px;background:#fff;" /><input class="input tabular" id="set-color-secondary" value="${esc(s.secondaryColor)}" /></div></div>
