@@ -1444,7 +1444,7 @@
     function validateUPI(raw) {
       const val = (raw || '').trim();
       if (!val) return { ok: true, value: '' };
-      if (!/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/.test(val)) return { ok: false, error: 'Invalid UPI ID (e.g. irasoft@hdfcbank)' };
+      if (!/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z0-9]{2,64}$/.test(val)) return { ok: false, error: 'Invalid UPI ID (e.g. irasoft@hdfcbank)' };
       return { ok: true, value: val };
     }
 
@@ -1613,11 +1613,11 @@
           let rem = data;
           for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
           const fBits = ((data << 10) | rem) ^ 0x5412;
-          for (let i = 0; i <= 5; i++) mat[8][i] = (fBits >>> i) & 1;
-          mat[8][7] = (fBits >>> 6) & 1; mat[8][8] = (fBits >>> 7) & 1; mat[7][8] = (fBits >>> 8) & 1;
-          for (let i = 9; i < 15; i++) mat[14 - i][8] = (fBits >>> i) & 1;
-          for (let i = 0; i < 8; i++) mat[size - 1 - i][8] = (fBits >>> i) & 1;
-          for (let i = 8; i < 15; i++) mat[8][size - 15 + i] = (fBits >>> i) & 1;
+          for (let i = 0; i <= 5; i++) mat[i][8] = (fBits >>> i) & 1;
+          mat[7][8] = (fBits >>> 6) & 1; mat[8][8] = (fBits >>> 7) & 1; mat[8][7] = (fBits >>> 8) & 1;
+          for (let i = 9; i < 15; i++) mat[8][14 - i] = (fBits >>> i) & 1;
+          for (let i = 0; i < 8; i++) mat[8][size - 1 - i] = (fBits >>> i) & 1;
+          for (let i = 8; i < 15; i++) mat[size - 15 + i][8] = (fBits >>> i) & 1;
           mat[size - 8][8] = 1;
         };
         const penalty = (mat) => {
@@ -1649,17 +1649,35 @@
         return bestMat;
       }
 
-      function toSVG(text, px = 92) {
+      function toSVG(text, px = 96) {
         const mat = generateMatrix(text);
         if (!mat) return '<div style="font-size:10px;color:#64748B;">QR unavailable</div>';
         const size = mat.length;
+        const pad = 4; // ISO/IEC 18004 standard 4-module quiet zone (positive viewBox for PDF/print compatibility)
+        const total = size + pad * 2;
         const paths = [];
-        for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) if (mat[r][c]) paths.push(`M${c},${r}h1v1h-1z`);
-        return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="-3 -3 ${size + 6} ${size + 6}" shape-rendering="crispEdges"><rect x="-3" y="-3" width="${size + 6}" height="${size + 6}" fill="#FFFFFF"/><path d="${paths.join('')}" fill="#0F172A"/></svg>`;
+        for (let r = 0; r < size; r++) {
+          for (let c = 0; c < size; c++) {
+            if (mat[r][c]) paths.push(`M${c + pad},${r + pad}h1v1h-1z`);
+          }
+        }
+        return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges" style="display:block;margin:0 auto;"><rect x="0" y="0" width="${total}" height="${total}" fill="#FFFFFF"/><path d="${paths.join('')}" fill="#0F172A"/></svg>`;
       }
 
       return { toSVG };
     })();
+
+    function buildUpiUri({ upiId, payeeName, amount = 0, note = '' }) {
+      const pa = String(upiId || '').trim();
+      if (!pa || !validateUPI(pa).ok) return '';
+      const pn = encodeURIComponent((String(payeeName || 'IraSoft Technologies').trim() || 'IraSoft').slice(0, 40));
+      const params = [`pa=${pa}`, `pn=${pn}`, 'cu=INR'];
+      const amt = Number(amount);
+      if (Number.isFinite(amt) && amt > 0) params.push(`am=${amt.toFixed(2)}`);
+      const cleanNote = String(note || '').trim().replace(/[^a-zA-Z0-9 ._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 35);
+      if (cleanNote) params.push(`tn=${encodeURIComponent(cleanNote)}`);
+      return `upi://pay?${params.join('&')}`;
+    }
 
     /* ============================================================
        4. DEFAULTS, LOGO & SAMPLE DATASET
@@ -3713,8 +3731,11 @@
       const m = getDocMetrics(doc);
       const s = db.settings;
       const cl = doc.clientSnapshot || {};
-      const payableAmt = doc.docType === 'invoice' ? (m.balanceDue > 0.01 ? m.balanceDue : m.grandTotal) : m.grandTotal;
-      const upiUri = s.upiId ? `upi://pay?pa=${encodeURIComponent(s.upiId)}&pn=${encodeURIComponent((s.companyName || 'IraSoft').slice(0, 40))}&am=${payableAmt.toFixed(2)}&cu=INR&tn=${encodeURIComponent(doc.docNumber.slice(0, 35))}` : '';
+      const isPaidInvoice = doc.docType === 'invoice' && doc.status !== 'draft' && m.balanceDue <= 0.01;
+      const payableAmt = doc.docType === 'invoice' ? Math.max(0, m.balanceDue) : m.grandTotal;
+      const upiUri = (doc.docType !== 'credit_note' && !isPaidInvoice && payableAmt > 0)
+        ? buildUpiUri({ upiId: s.upiId, payeeName: s.companyName, amount: payableAmt, note: doc.docNumber })
+        : '';
       const billingAddr = esc(cl.billingAddress || '').replace(/\n/g, '<br>');
       const shippingAddr = esc(cl.shippingAddress || cl.billingAddress || '').replace(/\n/g, '<br>');
       const compAddr = esc(s.address || '').replace(/\n/g, '<br>');
@@ -3839,7 +3860,11 @@
                 <div><strong>Bank:</strong> ${esc(s.bankName)}${s.bankBranch ? `, ${esc(s.bankBranch)}` : ''}</div>
                 ${s.upiId ? `<div><strong>UPI ID:</strong> ${esc(s.upiId)}</div>` : ''}
               </div>
-              ${upiUri ? `<div class="inv-qr-box">${QRGen.toSVG(upiUri, 78)}<div style="font-size:9.5px;font-weight:700;color:var(--brand-primary);margin-top:2px;">Scan &amp; Pay via UPI</div><div style="font-size:9px;color:#64748B;">${esc(formatINR(payableAmt))}</div></div>` : '<div></div>'}
+              ${upiUri
+                ? `<div class="inv-qr-box">${QRGen.toSVG(upiUri, 96)}<div style="font-size:9.5px;font-weight:700;color:var(--brand-primary);margin-top:3px;">Scan &amp; Pay via UPI</div><div style="font-size:9px;color:#64748B;">${esc(formatINR(payableAmt))}</div></div>`
+                : isPaidInvoice
+                  ? `<div class="inv-qr-box" style="border-color:#A7F3D0;background:#ECFDF5;padding:10px 14px;"><div style="font-size:11px;font-weight:800;color:#059669;">PAID IN FULL</div><div style="font-size:9.5px;color:#047857;margin-top:2px;">Balance Due: ₹0.00</div></div>`
+                  : '<div></div>'}
               <div class="inv-sign-box"><div style="font-size:11px;font-weight:700;">For ${esc(s.companyName)}</div><div style="border-top:1px solid #94A3B8;padding-top:4px;font-size:10.5px;color:#475569;margin-top:36px;">${esc(s.authorizedSignatory || 'Authorized Signatory')}</div></div>
             </div>
 
@@ -4554,7 +4579,7 @@
     function renderSettingsView() {
       if (!canManageSettings()) return `<div class="card card-body text-danger fw-600">Access denied: only Admin can view or edit Company Settings &amp; Backups.</div>`;
       const s = db.settings, tab = ui.settingsTab || 'company';
-      const upiSample = s.upiId ? `upi://pay?pa=${encodeURIComponent(s.upiId)}&pn=${encodeURIComponent(s.companyName || 'IraSoft')}&cu=INR` : '';
+      const upiSample = buildUpiUri({ upiId: s.upiId, payeeName: s.companyName });
       const invPreview = formatDocNumber(s.invoiceFormat, todayISO(), 1, s.fyStartMonth);
       const hasLegacy = hasLegacyLocalData();
 
