@@ -1171,7 +1171,7 @@
         </div>
       </div>
 
-      <div class="sidebar-cta">
+      <div class="sidebar-cta" id="sidebar-cta">
         <button class="btn btn-secondary btn-block" data-action="new-doc" data-type="invoice">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
           New Invoice
@@ -1184,8 +1184,11 @@
         <div class="storage-pill">
           <div style="display:flex;align-items:center;gap:8px;min-width:0;">
             <span id="storage-dot" class="storage-dot"></span>
-            <div style="min-width:0;">
-              <div style="color:#E2E8F0;font-weight:600;font-size:11.5px;">Supabase Cloud Sync</div>
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <span id="auth-user-name" style="color:#E2E8F0;font-weight:600;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">IraSoft User</span>
+                <span id="auth-user-role" style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(13,148,136,0.28);color:#99F6E4;text-transform:uppercase;flex-shrink:0;">User</span>
+              </div>
               <div id="auth-user-email" style="font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Signed in</div>
             </div>
           </div>
@@ -1863,13 +1866,66 @@
     }
 
     /* ============================================================
-       5. SUPABASE CLIENT, MAPPERS & CLOUD SYNC ENGINE
+       5. SUPABASE CLIENT, RBAC PERMISSIONS, MAPPERS & CLOUD SYNC
     ============================================================ */
     let sb = null;
     let currentUser = null;
-    let authMode = 'loading'; // loading | needs_config | signin | signup | forgot | recovery | ready
+    let currentProfile = null;
+    let teamUsers = [];
+    let authMode = 'loading'; // loading | needs_config | signin | forgot | recovery | ready
     let authErrorMsg = '';
     let authInfoMsg = '';
+
+    const RBAC_ROLES = {
+      admin: {
+        label: 'Admin',
+        badgeClass: 'badge-paid',
+        summary: 'Full access: manage team & roles, company settings, billing documents, payments, and delete records.'
+      },
+      staff: {
+        label: 'Staff (Billing)',
+        badgeClass: 'badge-sent',
+        summary: 'Create/edit invoices, quotations, credit notes, clients, products, and record payments. Cannot delete or change company/team settings.'
+      },
+      accountant: {
+        label: 'Accountant',
+        badgeClass: 'badge-converted',
+        summary: 'Read all documents/clients/products, record payments, download A4 PDFs, and export Sales/GST CSV & Excel reports.'
+      },
+      viewer: {
+        label: 'Viewer (Read-Only)',
+        badgeClass: 'badge-draft',
+        summary: 'View dashboard, documents, reports, and download/print A4 PDFs. Cannot create, edit, or delete records.'
+      }
+    };
+
+    function userRole() {
+      return (currentProfile && currentProfile.is_active !== false && RBAC_ROLES[currentProfile.role])
+        ? currentProfile.role
+        : 'viewer';
+    }
+    function canWriteDocs() { const r = userRole(); return r === 'admin' || r === 'staff'; }
+    function canRecordPayments() { const r = userRole(); return r === 'admin' || r === 'staff' || r === 'accountant'; }
+    function canDeleteRecords() { return userRole() === 'admin'; }
+    function canManageSettings() { return userRole() === 'admin'; }
+    function canManageUsers() { return userRole() === 'admin'; }
+
+    async function invokeAdminUsers(payload) {
+      if (!sb) throw new Error('Supabase client not initialized.');
+      const res = await sb.functions.invoke('admin-users', { body: payload });
+      if (res.error) {
+        let msg = res.error.message || 'Admin request failed.';
+        try {
+          if (res.error.context && typeof res.error.context.json === 'function') {
+            const errBody = await res.error.context.json();
+            if (errBody && errBody.error) msg = errBody.error;
+          }
+        } catch (_) {}
+        throw new Error(msg);
+      }
+      if (res.data && res.data.error) throw new Error(res.data.error);
+      return res.data || {};
+    }
 
     let db = {
       version: 1,
@@ -1930,6 +1986,7 @@
 
     function settingsToRow(s, userId) {
       return {
+        id: 1,
         user_id: userId,
         company_name: s.companyName,
         address: s.address,
@@ -2143,18 +2200,46 @@
       if (!sb || !currentUser) return;
       try {
         const uidVal = currentUser.id;
-        const [setRes, cliRes, prdRes, docRes, payRes, cntRes] = await Promise.all([
-          sb.from('company_settings').select('*').eq('user_id', uidVal).maybeSingle(),
-          sb.from('clients').select('*').eq('user_id', uidVal).order('created_at', { ascending: false }),
-          sb.from('products').select('*').eq('user_id', uidVal).order('name', { ascending: true }),
-          sb.from('documents').select('*').eq('user_id', uidVal).order('doc_date', { ascending: false }),
-          sb.from('payments').select('*').eq('user_id', uidVal).order('payment_date', { ascending: false }),
-          sb.from('doc_counters').select('*').eq('user_id', uidVal)
-        ]);
+        const profRes = await sb.from('user_profiles').select('*').eq('id', uidVal).maybeSingle();
+        if (profRes.error) throw profRes.error;
 
-        for (const res of [setRes, cliRes, prdRes, docRes, payRes, cntRes]) {
+        if (!profRes.data) {
+          await sb.auth.signOut();
+          currentUser = null; currentProfile = null; teamUsers = [];
+          authMode = 'signin';
+          authErrorMsg = 'Access restricted: your account has not been provisioned by an IraSoft Technologies Admin.';
+          renderAuthOrApp();
+          return;
+        }
+        if (profRes.data.is_active === false) {
+          await sb.auth.signOut();
+          currentUser = null; currentProfile = null; teamUsers = [];
+          authMode = 'signin';
+          authErrorMsg = 'Your account is currently disabled. Contact your IraSoft Technologies Admin.';
+          renderAuthOrApp();
+          return;
+        }
+
+        currentProfile = profRes.data;
+        const role = userRole();
+
+        const requests = [
+          sb.from('company_settings').select('*').eq('id', 1).maybeSingle(),
+          sb.from('clients').select('*').order('created_at', { ascending: false }),
+          sb.from('products').select('*').order('name', { ascending: true }),
+          sb.from('documents').select('*').order('doc_date', { ascending: false }),
+          sb.from('payments').select('*').order('payment_date', { ascending: false }),
+          sb.from('doc_counters').select('*')
+        ];
+        if (role === 'admin') {
+          requests.push(sb.from('user_profiles').select('*').order('created_at', { ascending: true }));
+        }
+
+        const results = await Promise.all(requests);
+        for (const res of results) {
           if (res.error) throw res.error;
         }
+        const [setRes, cliRes, prdRes, docRes, payRes, cntRes, teamRes] = results;
 
         let settingsObj = null;
         if (!setRes.data) {
@@ -2162,11 +2247,15 @@
           if (currentUser.email && settingsObj.email === 'billing@irasofttech.in') {
             settingsObj.email = currentUser.email;
           }
-          const ins = await sb.from('company_settings').upsert(settingsToRow(settingsObj, uidVal), { onConflict: 'user_id' });
-          if (ins.error) throw ins.error;
+          if (role === 'admin') {
+            const ins = await sb.from('company_settings').upsert(settingsToRow(settingsObj, uidVal), { onConflict: 'id' });
+            if (ins.error) throw ins.error;
+          }
         } else {
           settingsObj = rowToSettings(setRes.data);
         }
+
+        teamUsers = role === 'admin' && teamRes ? (teamRes.data || []) : [];
 
         const counters = { invoice: {}, quotation: {}, credit_note: {} };
         for (const c of (cntRes.data || [])) {
@@ -2184,6 +2273,9 @@
           counters
         };
 
+        if (!canManageSettings() && (ui.route === 'settings' || ui.route === 'users')) ui.route = 'dashboard';
+        if (!canWriteDocs() && ui.route === 'editor') { ui.editingDoc = null; ui.route = 'dashboard'; }
+
         resetReportDates();
         ui.schemaMissing = false;
         authMode = 'ready';
@@ -2195,22 +2287,26 @@
         const code = err && err.code ? String(err.code) : '';
         if (/relation .* does not exist|schema cache/i.test(msg) || code === 'PGRST205' || code === '42P01') {
           ui.schemaMissing = true;
+          authMode = 'ready';
+          renderAuthOrApp();
           showToast('Database tables missing — run supabase-schema.sql in Supabase SQL Editor.', 'error');
         } else {
-          showToast(msg, 'error');
+          await sb.auth.signOut().catch(() => {});
+          currentUser = null; currentProfile = null; teamUsers = [];
+          authMode = 'signin';
+          authErrorMsg = msg;
+          renderAuthOrApp();
         }
-        authMode = 'ready';
-        renderAuthOrApp();
       }
     }
 
     async function persistCounter(docType, fyKey, lastSeq) {
-      if (!sb || !currentUser) return;
+      if (!sb || !currentUser || !canWriteDocs()) return;
       if (!db.counters[docType]) db.counters[docType] = {};
       db.counters[docType][fyKey] = lastSeq;
       const { error } = await sb.from('doc_counters').upsert(
         { user_id: currentUser.id, doc_type: docType, fy_key: fyKey, last_seq: lastSeq },
-        { onConflict: 'user_id,doc_type,fy_key' }
+        { onConflict: 'doc_type,fy_key' }
       );
       if (error) console.warn('Counter sync warning:', error.message);
     }
@@ -2248,13 +2344,15 @@
         .map(p => ({ ...p, id: uuid(), invoiceId: docIdMap.get(p.invoiceId) || '' }))
         .filter(p => Boolean(p.invoiceId) && p.amount > 0);
 
+      if (!canManageSettings()) throw new Error('Only Admin can import or replace workspace data.');
       if (replaceExisting) {
+        const nilUuid = '00000000-0000-0000-0000-000000000000';
         const delSteps = [
-          sb.from('payments').delete().eq('user_id', uidVal),
-          sb.from('documents').delete().eq('user_id', uidVal),
-          sb.from('clients').delete().eq('user_id', uidVal),
-          sb.from('products').delete().eq('user_id', uidVal),
-          sb.from('doc_counters').delete().eq('user_id', uidVal)
+          sb.from('payments').delete().neq('id', nilUuid),
+          sb.from('documents').delete().neq('id', nilUuid),
+          sb.from('clients').delete().neq('id', nilUuid),
+          sb.from('products').delete().neq('id', nilUuid),
+          sb.from('doc_counters').delete().neq('id', nilUuid)
         ];
         for (const step of delSteps) {
           const r = await step;
@@ -2262,7 +2360,7 @@
         }
       }
 
-      const setRes = await sb.from('company_settings').upsert(settingsToRow(norm.settings, uidVal), { onConflict: 'user_id' });
+      const setRes = await sb.from('company_settings').upsert(settingsToRow(norm.settings, uidVal), { onConflict: 'id' });
       if (setRes.error) throw setRes.error;
 
       if (clientsToInsert.length > 0) {
@@ -2300,7 +2398,7 @@
         }
       }
       if (counterRows.length > 0) {
-        const r = await sb.from('doc_counters').upsert(counterRows, { onConflict: 'user_id,doc_type,fy_key' });
+        const r = await sb.from('doc_counters').upsert(counterRows, { onConflict: 'doc_type,fy_key' });
         if (r.error) throw r.error;
       }
 
@@ -2309,14 +2407,16 @@
 
     async function clearAllCloudRecords(keepSettings = true) {
       if (!sb || !currentUser) return;
+      if (!canManageSettings()) throw new Error('Only Admin can clear workspace records.');
       const uidVal = currentUser.id;
+      const nilUuid = '00000000-0000-0000-0000-000000000000';
       for (const tbl of ['payments', 'documents', 'clients', 'products', 'doc_counters']) {
-        const r = await sb.from(tbl).delete().eq('user_id', uidVal);
+        const r = await sb.from(tbl).delete().neq('id', nilUuid);
         if (r.error) throw r.error;
       }
       if (!keepSettings) {
         const def = createDefaultSettings();
-        const r = await sb.from('company_settings').upsert(settingsToRow(def, uidVal), { onConflict: 'user_id' });
+        const r = await sb.from('company_settings').upsert(settingsToRow(def, uidVal), { onConflict: 'id' });
         if (r.error) throw r.error;
       }
       await loadCloudData(false);
@@ -2475,9 +2575,16 @@
       }
       const compEl = document.getElementById('sidebar-company');
       const subEl = document.getElementById('sidebar-subtitle');
+      const nameEl = document.getElementById('auth-user-name');
+      const roleEl = document.getElementById('auth-user-role');
       const emailEl = document.getElementById('auth-user-email');
       if (compEl) compEl.textContent = db.settings.companyName || 'IraSoft Technologies';
       if (subEl) subEl.textContent = db.settings.website || db.settings.email || 'Billing Portal';
+      if (nameEl) nameEl.textContent = (currentProfile && currentProfile.full_name) || (currentUser && currentUser.email) || 'IraSoft User';
+      if (roleEl) {
+        const r = userRole();
+        roleEl.textContent = (RBAC_ROLES[r] && RBAC_ROLES[r].label.split(' ')[0]) || r;
+      }
       if (emailEl) emailEl.textContent = (currentUser && currentUser.email) || 'Authenticated';
     }
 
@@ -2559,22 +2666,21 @@
         return;
       }
 
-      const tab = authMode === 'signup' ? 'signup' : authMode === 'forgot' ? 'forgot' : 'signin';
+      const tab = authMode === 'forgot' ? 'forgot' : 'signin';
       authEl.innerHTML = `
         <div class="auth-card">
           <div class="auth-header">
             <div class="sidebar-logo-box" style="border:1px solid var(--border-color);">${getDefaultLogoSVG('#1E3A8A', '#0D9488')}</div>
             <div>
               <div style="font-size:17px;font-weight:800;color:#0F172A;">IraSoft Technologies</div>
-              <div class="text-muted" style="font-size:12.5px;">GST Billing Portal · Supabase Auth</div>
+              <div class="text-muted" style="font-size:12.5px;">GST Billing Portal · Admin-Provisioned Access</div>
             </div>
           </div>
 
           <div class="auth-body">
             <div class="tabs" style="margin-bottom:16px;">
               <button class="tab-btn ${tab === 'signin' ? 'active' : ''}" type="button" data-action="set-auth-mode" data-mode="signin">Sign In</button>
-              <button class="tab-btn ${tab === 'signup' ? 'active' : ''}" type="button" data-action="set-auth-mode" data-mode="signup">Create Account</button>
-              <button class="tab-btn ${tab === 'forgot' ? 'active' : ''}" type="button" data-action="set-auth-mode" data-mode="forgot">Reset</button>
+              <button class="tab-btn ${tab === 'forgot' ? 'active' : ''}" type="button" data-action="set-auth-mode" data-mode="forgot">Reset Password</button>
             </div>
 
             ${authErrorMsg ? `<div class="alert-banner warning" style="margin-bottom:12px;">${esc(authErrorMsg)}</div>` : ''}
@@ -2591,23 +2697,7 @@
                   <input class="input" id="auth-password" type="password" placeholder="••••••••" required />
                 </div>
                 <button class="btn btn-primary btn-block" type="submit" id="auth-submit-btn">Sign In to Billing Portal</button>
-              </form>
-            ` : tab === 'signup' ? `
-              <form id="auth-signup-form" style="display:flex;flex-direction:column;gap:12px;">
-                <div class="form-group">
-                  <label class="form-label">Work Email</label>
-                  <input class="input" id="auth-email" type="email" placeholder="billing@irasofttech.in" required />
-                </div>
-                <div class="form-group">
-                  <label class="form-label">Password (min 6 characters)</label>
-                  <input class="input" id="auth-password" type="password" minlength="6" required />
-                </div>
-                <div class="form-group">
-                  <label class="form-label">Confirm Password</label>
-                  <input class="input" id="auth-password-confirm" type="password" minlength="6" required />
-                </div>
-                <button class="btn btn-primary btn-block" type="submit" id="auth-submit-btn">Create Account</button>
-                <div class="form-hint">Tip: Disable public signups in Supabase Auth settings once your IraSoft account is created.</div>
+                <div class="form-hint">Invite-only workspace: accounts are created solely by an IraSoft Technologies Admin.</div>
               </form>
             ` : `
               <form id="auth-forgot-form" style="display:flex;flex-direction:column;gap:12px;">
@@ -2620,7 +2710,7 @@
             `}
 
             <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border-color);display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--text-light);">
-              <span>Protected by PostgreSQL RLS</span>
+              <span>Protected by PostgreSQL RBAC &amp; RLS</span>
               ${conn.source === 'browser' ? `<button class="btn btn-ghost btn-sm" type="button" data-action="edit-sb-config" style="padding:2px 6px;">Change Supabase Project</button>` : `<span>Config: <code>config.js</code></span>`}
             </div>
           </div>
@@ -2664,6 +2754,8 @@
             renderAuthOrApp();
           } else if (event === 'SIGNED_OUT') {
             currentUser = null;
+            currentProfile = null;
+            teamUsers = [];
             authMode = 'signin';
             renderAuthOrApp();
           } else if (event === 'SIGNED_IN' && session && session.user) {
@@ -2782,7 +2874,7 @@
         return;
       }
 
-      if (db.documents.length === 0 && db.clients.length === 0 && hasLegacyLocalData() && !ui.legacyBannerDismissed) {
+      if (canManageSettings() && db.documents.length === 0 && db.clients.length === 0 && hasLegacyLocalData() && !ui.legacyBannerDismissed) {
         html += `
           <div class="alert-banner info">
             <div class="alert-banner-body">
@@ -2794,7 +2886,7 @@
             </div>
           </div>
         `;
-      } else if (db.documents.length === 0 && db.clients.length === 0) {
+      } else if (canManageSettings() && db.documents.length === 0 && db.clients.length === 0) {
         html += `
           <div class="alert-banner info">
             <div class="alert-banner-body">
@@ -2821,10 +2913,19 @@
       { id: 'clients', group: 'Directory', label: 'Clients', icon: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>' },
       { id: 'products', group: 'Directory', label: 'Products / Services', icon: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.27 6.96L12 12.01l8.73-5.05M12 22.08V12"/>' },
       { id: 'reports', group: 'Insights', label: 'Reports & GST', icon: '<path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/>' },
-      { id: 'settings', group: 'System', label: 'Settings & Backup', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>' }
+      { id: 'users', group: 'Administration', label: 'Team & Access', adminOnly: true, icon: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/>' },
+      { id: 'settings', group: 'Administration', label: 'Settings & Backup', adminOnly: true, icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>' }
     ];
 
     function navigate(route) {
+      if ((route === 'settings' || route === 'users') && !canManageSettings()) {
+        showToast('Only Admin can access this section.', 'error');
+        route = 'dashboard';
+      }
+      if (route === 'editor' && !canWriteDocs()) {
+        showToast('Read-only access: your role cannot create or edit documents.', 'error');
+        route = 'dashboard';
+      }
       ui.route = route;
       toggleMobileSidebar(false);
       render();
@@ -2838,12 +2939,16 @@
     }
 
     function renderSidebar() {
+      const ctaEl = document.getElementById('sidebar-cta');
+      if (ctaEl) ctaEl.classList.toggle('hidden', !canWriteDocs());
+
       const overdueCount = db.documents.filter(d => d.docType === 'invoice' && getDocMetrics(d).isOverdue).length;
       const qtnOpenCount = db.documents.filter(d => d.docType === 'quotation' && !['converted', 'expired'].includes(getDocMetrics(d).effectiveStatus)).length;
 
       let html = '';
       let lastGroup = '';
       for (const item of NAV_ITEMS) {
+        if (item.adminOnly && !canManageUsers()) continue;
         if (item.group !== lastGroup) {
           html += `<div class="nav-group-label">${esc(item.group)}</div>`;
           lastGroup = item.group;
@@ -2875,14 +2980,23 @@
       const titles = {
         dashboard: 'Dashboard', invoices: 'Invoices', quotations: 'Quotations & Proforma Invoices',
         credit_notes: 'Credit Notes', payments: 'Payments Ledger', clients: 'Clients',
-        products: 'Products & Services', reports: 'Reports & GST Filing', settings: 'Settings & Backup',
+        products: 'Products & Services', reports: 'Reports & GST Filing', users: 'Team & Access (RBAC)', settings: 'Settings & Backup',
         editor: ui.editingDoc ? (ui.editingDoc.id ? 'Edit ' : 'New ') + (ui.editingDoc.docType === 'quotation' ? 'Quotation / Proforma' : ui.editingDoc.docType === 'credit_note' ? 'Credit Note' : 'Tax Invoice') : 'Document Editor',
         preview: 'Document Preview & Export'
       };
       document.getElementById('page-title').textContent = titles[ui.route] || 'Dashboard';
 
       const actionsEl = document.getElementById('topbar-actions');
-      if (ui.route === 'editor' || ui.route === 'preview') { actionsEl.innerHTML = ''; return; }
+      if (ui.route === 'editor' || ui.route === 'preview' || ui.route === 'settings') { actionsEl.innerHTML = ''; return; }
+      if (ui.route === 'users') {
+        actionsEl.innerHTML = canManageUsers() ? `<button class="btn btn-primary" data-action="open-user-modal">+ Add Team Member</button>` : '';
+        return;
+      }
+      if (!canWriteDocs()) {
+        const r = RBAC_ROLES[userRole()];
+        actionsEl.innerHTML = `<span class="badge ${r ? r.badgeClass : 'badge-draft'}">${esc(r ? r.label : 'Read-Only')}</span>`;
+        return;
+      }
       if (ui.route === 'quotations') actionsEl.innerHTML = `<button class="btn btn-primary" data-action="new-doc" data-type="quotation">+ New Quotation</button>`;
       else if (ui.route === 'credit_notes') actionsEl.innerHTML = `<button class="btn btn-primary" data-action="new-doc" data-type="credit_note">+ New Credit Note</button>`;
       else if (ui.route === 'clients') actionsEl.innerHTML = `<button class="btn btn-primary" data-action="open-client-modal">+ Add Client</button>`;
@@ -2907,6 +3021,7 @@
         case 'clients': view.innerHTML = renderClientsView(); break;
         case 'products': view.innerHTML = renderProductsView(); break;
         case 'reports': view.innerHTML = renderReportsView(); break;
+        case 'users': view.innerHTML = renderUsersView(); break;
         case 'settings': view.innerHTML = renderSettingsView(); break;
         case 'editor': view.innerHTML = renderEditorView(); break;
         case 'preview': view.innerHTML = renderPreviewView(); break;
@@ -3028,7 +3143,7 @@
             <button class="btn btn-sm btn-outline" data-action="nav" data-route="invoices">Manage All Invoices</button>
           </div>
           <div class="table-wrap">
-            ${recentInvoices.length === 0 ? `<div class="empty-state">No invoices yet. Click <strong>+ New Invoice</strong> to create your first invoice.</div>` : `
+            ${recentInvoices.length === 0 ? `<div class="empty-state">No invoices yet.${canWriteDocs() ? ' Click <strong>+ New Invoice</strong> to create your first invoice.' : ''}</div>` : `
               <table>
                 <thead><tr><th>Invoice #</th><th>Client</th><th>Date</th><th>Due Date</th><th>Status</th><th class="text-right">Total</th><th class="text-right">Balance Due</th><th class="text-right">Actions</th></tr></thead>
                 <tbody>
@@ -3047,7 +3162,7 @@
                         <td class="text-right">
                           <div style="display:inline-flex;gap:4px;">
                             <button class="btn btn-sm btn-outline" data-action="preview-doc" data-id="${esc(inv.id)}">View</button>
-                            ${inv.status !== 'draft' && m.balanceDue > 0.01 ? `<button class="btn btn-sm btn-secondary" data-action="open-payment-modal" data-id="${esc(inv.id)}">Pay</button>` : ''}
+                            ${canRecordPayments() && inv.status !== 'draft' && m.balanceDue > 0.01 ? `<button class="btn btn-sm btn-secondary" data-action="open-payment-modal" data-id="${esc(inv.id)}">Pay</button>` : ''}
                           </div>
                         </td>
                       </tr>
@@ -3185,7 +3300,7 @@
             ${docs.length === 0 ? `
               <div class="empty-state">
                 <div>No ${esc(labelSingle.toLowerCase())}s match your filters.</div>
-                <div style="margin-top:12px;"><button class="btn btn-primary" data-action="new-doc" data-type="${docType}">+ Create ${esc(labelSingle)}</button></div>
+                ${canWriteDocs() ? `<div style="margin-top:12px;"><button class="btn btn-primary" data-action="new-doc" data-type="${docType}">+ Create ${esc(labelSingle)}</button></div>` : ''}
               </div>
             ` : `
               <table>
@@ -3214,11 +3329,10 @@
                         <td class="text-right">
                           <div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
                             <button class="btn btn-sm btn-outline" data-action="preview-doc" data-id="${esc(doc.id)}">View / PDF</button>
-                            ${docType === 'invoice' && doc.status !== 'draft' && metrics.balanceDue > 0.01 ? `<button class="btn btn-sm btn-secondary" data-action="open-payment-modal" data-id="${esc(doc.id)}">Pay</button>` : ''}
-                            ${docType === 'quotation' && metrics.effectiveStatus !== 'converted' ? `<button class="btn btn-sm btn-secondary" data-action="convert-to-invoice" data-id="${esc(doc.id)}">Convert</button>` : ''}
-                            <button class="btn btn-sm btn-outline" data-action="edit-doc" data-id="${esc(doc.id)}">Edit</button>
-                            <button class="btn btn-sm btn-outline" data-action="duplicate-doc" data-id="${esc(doc.id)}">Copy</button>
-                            <button class="btn btn-sm btn-danger-outline" data-action="delete-doc" data-id="${esc(doc.id)}">Del</button>
+                            ${canRecordPayments() && docType === 'invoice' && doc.status !== 'draft' && metrics.balanceDue > 0.01 ? `<button class="btn btn-sm btn-secondary" data-action="open-payment-modal" data-id="${esc(doc.id)}">Pay</button>` : ''}
+                            ${canWriteDocs() && docType === 'quotation' && metrics.effectiveStatus !== 'converted' ? `<button class="btn btn-sm btn-secondary" data-action="convert-to-invoice" data-id="${esc(doc.id)}">Convert</button>` : ''}
+                            ${canWriteDocs() ? `<button class="btn btn-sm btn-outline" data-action="edit-doc" data-id="${esc(doc.id)}">Edit</button><button class="btn btn-sm btn-outline" data-action="duplicate-doc" data-id="${esc(doc.id)}">Copy</button>` : ''}
+                            ${canDeleteRecords() ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-doc" data-id="${esc(doc.id)}">Del</button>` : ''}
                           </div>
                         </td>
                       </tr>
@@ -3237,6 +3351,7 @@
     }
 
     function startNewDoc(docType, prefillClientId = '') {
+      if (!canWriteDocs()) { showToast('Read-only access: only Admin or Staff can create documents.', 'error'); return; }
       const date = todayISO();
       const termsDays = db.settings.defaultPaymentTermsDays ?? 15;
       const { docNumber } = getNextSequenceFor(docType, date);
@@ -3264,6 +3379,7 @@
     }
 
     function startEditDoc(id) {
+      if (!canWriteDocs()) { showToast('Read-only access: only Admin or Staff can edit documents.', 'error'); return; }
       const doc = db.documents.find(d => d.id === id);
       if (!doc) return;
       ui.editingDoc = JSON.parse(JSON.stringify(doc));
@@ -3273,6 +3389,7 @@
     }
 
     function duplicateDoc(id) {
+      if (!canWriteDocs()) { showToast('Read-only access: only Admin or Staff can duplicate documents.', 'error'); return; }
       const src = db.documents.find(d => d.id === id);
       if (!src) return;
       const copy = JSON.parse(JSON.stringify(src));
@@ -3291,6 +3408,7 @@
     }
 
     async function convertQuotationToInvoice(id) {
+      if (!canWriteDocs()) { showToast('Only Admin or Staff can convert quotations to invoices.', 'error'); return; }
       const qtn = db.documents.find(d => d.id === id && d.docType === 'quotation');
       if (!qtn) return;
       if (qtn.convertedInvoiceId) {
@@ -3319,7 +3437,7 @@
 
       const updRes = await sb.from('documents').update({
         status: 'converted', converted_invoice_id: newInv.id, converted_invoice_number: newInv.docNumber
-      }).eq('id', qtn.id).eq('user_id', currentUser.id);
+      }).eq('id', qtn.id);
       if (updRes.error) { showToast(updRes.error.message, 'error'); return; }
 
       const seqInfo = computeBumpedSeq('invoice', today, newInv.docNumber);
@@ -3522,6 +3640,7 @@
     }
 
     async function saveEditingDoc(afterMode = 'list') {
+      if (!canWriteDocs()) { showToast('Permission denied: only Admin or Staff can save documents.', 'error'); return; }
       const doc = ui.editingDoc;
       if (!doc || ui.busy) return;
       syncEditorFieldsFromDOM();
@@ -3559,7 +3678,7 @@
         const row = docToRow(doc, currentUser.id);
         const { error } = isNew
           ? await sb.from('documents').insert(row)
-          : await sb.from('documents').update(row).eq('id', doc.id).eq('user_id', currentUser.id);
+          : await sb.from('documents').update(row).eq('id', doc.id);
 
         if (error) {
           if (isNew) doc.id = '';
@@ -3609,16 +3728,15 @@
             ${getStatusBadgeHTML(m.effectiveStatus)}
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            ${doc.status === 'draft' && doc.docType !== 'credit_note' ? `<button class="btn btn-secondary" data-action="mark-doc-sent" data-id="${esc(doc.id)}">Mark as Sent</button>` : ''}
-            ${doc.docType === 'invoice' && doc.status !== 'draft' && m.balanceDue > 0.01 ? `<button class="btn btn-secondary" data-action="open-payment-modal" data-id="${esc(doc.id)}">Record Payment</button>` : ''}
-            ${doc.docType === 'quotation' && m.effectiveStatus !== 'converted' ? `<button class="btn btn-secondary" data-action="convert-to-invoice" data-id="${esc(doc.id)}">Convert to Invoice</button>` : ''}
+            ${canWriteDocs() && doc.status === 'draft' && doc.docType !== 'credit_note' ? `<button class="btn btn-secondary" data-action="mark-doc-sent" data-id="${esc(doc.id)}">Mark as Sent</button>` : ''}
+            ${canRecordPayments() && doc.docType === 'invoice' && doc.status !== 'draft' && m.balanceDue > 0.01 ? `<button class="btn btn-secondary" data-action="open-payment-modal" data-id="${esc(doc.id)}">Record Payment</button>` : ''}
+            ${canWriteDocs() && doc.docType === 'quotation' && m.effectiveStatus !== 'converted' ? `<button class="btn btn-secondary" data-action="convert-to-invoice" data-id="${esc(doc.id)}">Convert to Invoice</button>` : ''}
             <button class="btn btn-primary" data-action="download-pdf" data-id="${esc(doc.id)}">Download PDF</button>
             <button class="btn btn-outline" data-action="print-doc">Print</button>
             <button class="btn btn-outline" data-action="share-whatsapp" data-id="${esc(doc.id)}">WhatsApp</button>
             <button class="btn btn-outline" data-action="share-email" data-id="${esc(doc.id)}">Email</button>
-            <button class="btn btn-outline" data-action="edit-doc" data-id="${esc(doc.id)}">Edit</button>
-            <button class="btn btn-outline" data-action="duplicate-doc" data-id="${esc(doc.id)}">Duplicate</button>
-            <button class="btn btn-danger-outline" data-action="delete-doc" data-id="${esc(doc.id)}">Delete</button>
+            ${canWriteDocs() ? `<button class="btn btn-outline" data-action="edit-doc" data-id="${esc(doc.id)}">Edit</button><button class="btn btn-outline" data-action="duplicate-doc" data-id="${esc(doc.id)}">Duplicate</button>` : ''}
+            ${canDeleteRecords() ? `<button class="btn btn-danger-outline" data-action="delete-doc" data-id="${esc(doc.id)}">Delete</button>` : ''}
           </div>
         </div>
 
@@ -3794,6 +3912,7 @@
        12. PAYMENTS, CLIENTS & PRODUCTS CRUD
     ============================================================ */
     function openPaymentModal(invoiceId) {
+      if (!canRecordPayments()) { showToast('Permission denied: your role cannot record payments.', 'error'); return; }
       const inv = db.documents.find(d => d.id === invoiceId && d.docType === 'invoice');
       if (!inv) return;
       const m = getDocMetrics(inv);
@@ -3815,7 +3934,7 @@
             <div class="form-group"><label class="form-label">Reference / UTR / Cheque No.</label><input class="input" id="pay-ref" placeholder="e.g. UTR / UPI Ref" /></div>
             <div class="form-group col-span-2"><label class="form-label">Notes</label><input class="input" id="pay-notes" placeholder="Optional remarks" /></div>
           </div>
-          ${existingPays.length > 0 ? `<div style="margin-top:18px;"><div class="fw-700" style="font-size:13px;margin-bottom:8px;">Payment History</div><table><thead><tr><th>Date</th><th>Mode</th><th>Reference</th><th class="text-right">Amount</th><th></th></tr></thead><tbody>${existingPays.map(p => `<tr><td class="tabular">${esc(formatDateIN(p.date))}</td><td>${esc(p.mode)}</td><td>${esc(p.reference || '—')}</td><td class="text-right tabular fw-600">${esc(formatINR(p.amount))}</td><td class="text-right"><button class="btn btn-sm btn-ghost text-danger" data-action="delete-payment" data-id="${esc(p.id)}" data-inv-id="${esc(inv.id)}">Del</button></td></tr>`).join('')}</tbody></table></div>` : ''}
+          ${existingPays.length > 0 ? `<div style="margin-top:18px;"><div class="fw-700" style="font-size:13px;margin-bottom:8px;">Payment History</div><table><thead><tr><th>Date</th><th>Mode</th><th>Reference</th><th class="text-right">Amount</th><th></th></tr></thead><tbody>${existingPays.map(p => `<tr><td class="tabular">${esc(formatDateIN(p.date))}</td><td>${esc(p.mode)}</td><td>${esc(p.reference || '—')}</td><td class="text-right tabular fw-600">${esc(formatINR(p.amount))}</td><td class="text-right">${canDeleteRecords() ? `<button class="btn btn-sm btn-ghost text-danger" data-action="delete-payment" data-id="${esc(p.id)}" data-inv-id="${esc(inv.id)}">Del</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
         `,
         footerHTML: `<button class="btn btn-outline" data-action="close-modal">Cancel</button><button class="btn btn-primary" id="save-payment-btn">Save Payment</button>`
       });
@@ -3838,7 +3957,7 @@
         if (res.error) { btn.disabled = false; btn.textContent = 'Save Payment'; showToast(res.error.message, 'error'); return; }
 
         if (inv.status === 'draft') {
-          await sb.from('documents').update({ status: 'sent' }).eq('id', inv.id).eq('user_id', currentUser.id);
+          await sb.from('documents').update({ status: 'sent' }).eq('id', inv.id);
           inv.status = 'sent';
         }
         db.payments.unshift(payObj);
@@ -3880,7 +3999,7 @@
                     <td class="tabular">${esc(pay.reference || '—')}</td>
                     <td class="text-muted">${esc(pay.notes || '—')}</td>
                     <td class="text-right tabular fw-700 text-success">${esc(formatINR(pay.amount))}</td>
-                    <td class="text-right"><button class="btn btn-sm btn-danger-outline" data-action="delete-payment" data-id="${esc(pay.id)}">Delete</button></td>
+                    <td class="text-right">${canDeleteRecords() ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-payment" data-id="${esc(pay.id)}">Delete</button>` : '<span class="text-light">—</span>'}</td>
                   </tr>
                 `).join('')}
               </tbody>
@@ -3935,7 +4054,7 @@
                       <td><div>${esc(c.email || '—')}</div><div class="text-light" style="font-size:12px;">${esc(c.phone || '')}</div></td>
                       <td class="text-right tabular">${esc(formatINR(st.invoiced))}</td>
                       <td class="text-right tabular ${st.balance > 0.01 ? 'text-danger fw-700' : 'text-muted'}">${esc(formatINR(st.balance))}</td>
-                      <td class="text-right"><div style="display:inline-flex;gap:4px;"><button class="btn btn-sm btn-secondary" data-action="invoice-for-client" data-id="${esc(c.id)}">+ Invoice</button><button class="btn btn-sm btn-outline" data-action="open-client-modal" data-id="${esc(c.id)}">Edit</button><button class="btn btn-sm btn-danger-outline" data-action="delete-client" data-id="${esc(c.id)}">Del</button></div></td>
+                      <td class="text-right"><div style="display:inline-flex;gap:4px;">${canWriteDocs() ? `<button class="btn btn-sm btn-secondary" data-action="invoice-for-client" data-id="${esc(c.id)}">+ Invoice</button><button class="btn btn-sm btn-outline" data-action="open-client-modal" data-id="${esc(c.id)}">Edit</button>` : ''}${canDeleteRecords() ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-client" data-id="${esc(c.id)}">Del</button>` : ''}${!canWriteDocs() && !canDeleteRecords() ? '<span class="text-light">View Only</span>' : ''}</div></td>
                     </tr>
                   `;
                 }).join('')}
@@ -3947,6 +4066,7 @@
     }
 
     function openClientModal(clientId = '', onSavedCallback = null) {
+      if (!canWriteDocs()) { showToast('Read-only access: only Admin or Staff can manage clients.', 'error'); return; }
       const c = clientId ? db.clients.find(x => x.id === clientId) : null;
       const form = c ? { ...c } : { id: '', name: '', company: '', billingAddress: '', shippingAddress: '', sameAsBilling: true, gstin: '', stateCode: db.settings.stateCode || '37', stateName: db.settings.stateName || 'Andhra Pradesh', email: '', phone: '' };
       openModal({
@@ -3991,7 +4111,7 @@
         const btn = document.getElementById('save-client-btn');
         btn.disabled = true; btn.textContent = 'Saving...';
         const res = c
-          ? await sb.from('clients').update(clientToRow(payload, currentUser.id)).eq('id', payload.id).eq('user_id', currentUser.id)
+          ? await sb.from('clients').update(clientToRow(payload, currentUser.id)).eq('id', payload.id)
           : await sb.from('clients').insert(clientToRow(payload, currentUser.id));
         if (res.error) { btn.disabled = false; btn.textContent = c ? 'Update Client' : 'Save Client'; showToast(res.error.message, 'error'); return; }
 
@@ -4017,7 +4137,7 @@
             <table>
               <thead><tr><th>Item / Description</th><th>Type</th><th>HSN / SAC</th><th>Unit</th><th class="text-right">Rate</th><th class="text-right">GST %</th><th class="text-right">Actions</th></tr></thead>
               <tbody>
-                ${items.map(p => `<tr><td><div class="fw-700">${esc(p.name)}</div>${p.description ? `<div class="text-muted" style="font-size:12px;">${esc(p.description)}</div>` : ''}</td><td><span class="badge ${p.kind === 'Service' ? 'badge-sent' : 'badge-accepted'}">${esc(p.kind)}</span></td><td class="tabular">${esc(p.hsnSac || '—')}</td><td>${esc(p.unit)}</td><td class="text-right tabular fw-600">${esc(formatINR(p.rate))}</td><td class="text-right tabular">${p.gstRate}%</td><td class="text-right"><div style="display:inline-flex;gap:4px;"><button class="btn btn-sm btn-outline" data-action="open-product-modal" data-id="${esc(p.id)}">Edit</button><button class="btn btn-sm btn-danger-outline" data-action="delete-product" data-id="${esc(p.id)}">Del</button></div></td></tr>`).join('')}
+                ${items.map(p => `<tr><td><div class="fw-700">${esc(p.name)}</div>${p.description ? `<div class="text-muted" style="font-size:12px;">${esc(p.description)}</div>` : ''}</td><td><span class="badge ${p.kind === 'Service' ? 'badge-sent' : 'badge-accepted'}">${esc(p.kind)}</span></td><td class="tabular">${esc(p.hsnSac || '—')}</td><td>${esc(p.unit)}</td><td class="text-right tabular fw-600">${esc(formatINR(p.rate))}</td><td class="text-right tabular">${p.gstRate}%</td><td class="text-right"><div style="display:inline-flex;gap:4px;">${canWriteDocs() ? `<button class="btn btn-sm btn-outline" data-action="open-product-modal" data-id="${esc(p.id)}">Edit</button>` : ''}${canDeleteRecords() ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-product" data-id="${esc(p.id)}">Del</button>` : ''}${!canWriteDocs() && !canDeleteRecords() ? '<span class="text-light">View Only</span>' : ''}</div></td></tr>`).join('')}
               </tbody>
             </table>
           `}
@@ -4026,6 +4146,7 @@
     }
 
     function openProductModal(productId = '') {
+      if (!canWriteDocs()) { showToast('Read-only access: only Admin or Staff can manage products.', 'error'); return; }
       const p = productId ? db.products.find(x => x.id === productId) : null;
       const form = p ? { ...p } : { id: '', name: '', description: '', hsnSac: '', unit: 'Nos', rate: 0, gstRate: db.settings.defaultGstRate ?? 18, kind: 'Service' };
       openModal({
@@ -4054,7 +4175,7 @@
         const btn = document.getElementById('save-product-btn');
         btn.disabled = true; btn.textContent = 'Saving...';
         const res = p
-          ? await sb.from('products').update(productToRow(payload, currentUser.id)).eq('id', payload.id).eq('user_id', currentUser.id)
+          ? await sb.from('products').update(productToRow(payload, currentUser.id)).eq('id', payload.id)
           : await sb.from('products').insert(productToRow(payload, currentUser.id));
         if (res.error) { btn.disabled = false; btn.textContent = p ? 'Update Item' : 'Save Item'; showToast(res.error.message, 'error'); return; }
 
@@ -4210,9 +4331,228 @@
     }
 
     /* ============================================================
-       14. SETTINGS, JSON BACKUP / RESTORE & SUPABASE IMPORT
+       14. TEAM & RBAC ADMIN, SETTINGS, BACKUP & SUPABASE IMPORT
     ============================================================ */
+    function renderUsersView() {
+      if (!canManageUsers()) return `<div class="card card-body text-danger fw-600">Access denied: only Admin can manage team profiles &amp; roles.</div>`;
+      const users = teamUsers || [];
+      return `
+        <div class="alert-banner info" style="margin-bottom:16px;">
+          <div class="alert-banner-body">
+            <div><strong>Admin-Only Provisioning Active:</strong> Only Admins can create, update roles, reset passwords, or disable users. Self-registration is locked out at both the portal and PostgreSQL RLS layers.</div>
+          </div>
+          <div class="alert-banner-actions">
+            <button class="btn btn-sm btn-outline" data-action="refresh-users">Refresh List</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" style="margin-bottom:18px;">
+          ${Object.entries(RBAC_ROLES).map(([key, r]) => `
+            <div class="kpi-card">
+              <div class="kpi-top"><span class="badge ${r.badgeClass}">${esc(r.label)}</span><span class="tabular fw-700">${users.filter(u => u.role === key && u.is_active !== false).length}</span></div>
+              <div class="text-muted" style="font-size:12px;line-height:1.45;margin-top:6px;">${esc(r.summary)}</div>
+            </div>
+          `).join('')}
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Authorized Team Members (${users.length})</h2>
+              <div class="text-light" style="font-size:12px;">Active users can sign in with their email &amp; password and operate according to their assigned role.</div>
+            </div>
+            <button class="btn btn-sm btn-primary" data-action="open-user-modal">+ Add Team Member</button>
+          </div>
+          <div class="table-wrap">
+            ${users.length === 0 ? `<div class="empty-state">No team profiles loaded yet. Click <strong>Refresh List</strong> or add a member.</div>` : `
+              <table>
+                <thead><tr><th>Name / Email</th><th>Role</th><th>Status</th><th>Added On</th><th class="text-right">Actions</th></tr></thead>
+                <tbody>
+                  ${users.map(u => {
+                    const isSelf = currentUser && u.id === currentUser.id;
+                    const roleMeta = RBAC_ROLES[u.role] || { label: u.role, badgeClass: 'badge-draft' };
+                    const active = u.is_active !== false;
+                    return `
+                      <tr>
+                        <td>
+                          <div class="fw-700">${esc(u.full_name || '—')} ${isSelf ? `<span class="badge badge-accepted" style="font-size:10px;margin-left:4px;">You</span>` : ''}</div>
+                          <div class="text-light" style="font-size:12px;">${esc(u.email)}</div>
+                        </td>
+                        <td><span class="badge ${roleMeta.badgeClass}">${esc(roleMeta.label)}</span></td>
+                        <td><span class="badge ${active ? 'badge-paid' : 'badge-overdue'}">${active ? 'Active' : 'Disabled'}</span></td>
+                        <td class="tabular">${esc(formatDateIN(String(u.created_at || '').slice(0, 10)))}</td>
+                        <td class="text-right">
+                          <div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
+                            <button class="btn btn-sm btn-outline" data-action="open-user-modal" data-id="${esc(u.id)}">Edit</button>
+                            <button class="btn btn-sm btn-outline" data-action="reset-user-pw" data-id="${esc(u.id)}">Reset PW</button>
+                            ${!isSelf ? `<button class="btn btn-sm btn-outline" data-action="toggle-user-active" data-id="${esc(u.id)}">${active ? 'Disable' : 'Enable'}</button><button class="btn btn-sm btn-danger-outline" data-action="delete-user" data-id="${esc(u.id)}">Del</button>` : ''}
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    function openUserModal(userId = '') {
+      if (!canManageUsers()) { showToast('Only Admin can manage user profiles.', 'error'); return; }
+      const existing = userId ? teamUsers.find(u => u.id === userId) : null;
+      const isSelf = Boolean(existing && currentUser && existing.id === currentUser.id);
+      const roleOpts = ['staff', 'accountant', 'viewer', 'admin'];
+
+      openModal({
+        title: existing ? `Edit User — ${existing.email}` : 'Provision New Team Member',
+        bodyHTML: `
+          <div class="form-grid">
+            <div class="form-group col-span-2">
+              <label class="form-label">Full Name *</label>
+              <input class="input" id="usr-name" value="${esc(existing ? existing.full_name : '')}" placeholder="e.g. Priya Sharma" />
+            </div>
+            ${existing ? `
+              <div class="form-group col-span-2">
+                <label class="form-label">Email Address</label>
+                <input class="input" value="${esc(existing.email)}" disabled />
+              </div>
+            ` : `
+              <div class="form-group col-span-2">
+                <label class="form-label">Email Address *</label>
+                <input class="input" id="usr-email" type="email" placeholder="staff@irasofttech.in" />
+              </div>
+              <div class="form-group col-span-2">
+                <label class="form-label">Temporary Password (min 8 characters) *</label>
+                <div style="display:flex;gap:8px;">
+                  <input class="input tabular" id="usr-password" type="text" minlength="8" placeholder="Min 8 chars — share securely with user" />
+                  <button class="btn btn-outline btn-sm" type="button" id="usr-gen-pw">Generate</button>
+                </div>
+              </div>
+            `}
+            <div class="form-group">
+              <label class="form-label">Role *</label>
+              <select class="select" id="usr-role" ${isSelf ? 'disabled' : ''}>
+                ${roleOpts.map(rk => `<option value="${rk}" ${(existing ? existing.role : 'staff') === rk ? 'selected' : ''}>${esc(RBAC_ROLES[rk].label)}</option>`).join('')}
+              </select>
+              ${isSelf ? `<span class="form-hint">You cannot demote your own Admin role.</span>` : ''}
+            </div>
+            ${existing ? `
+              <div class="form-group" style="justify-content:flex-end;">
+                <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;padding-bottom:8px;">
+                  <input type="checkbox" id="usr-active" ${existing.is_active !== false ? 'checked' : ''} ${isSelf ? 'disabled' : ''} />
+                  Account Active (Can Sign In)
+                </label>
+              </div>
+            ` : ''}
+          </div>
+          <div class="text-muted" id="usr-role-hint" style="margin-top:12px;font-size:12.5px;background:var(--bg-subtle);padding:10px 12px;border-radius:8px;border:1px solid var(--border-color);">
+            ${esc(RBAC_ROLES[existing ? existing.role : 'staff'].summary)}
+          </div>
+        `,
+        footerHTML: `<button class="btn btn-outline" data-action="close-modal">Cancel</button><button class="btn btn-primary" id="save-user-btn">${existing ? 'Update User Profile' : 'Create User Account'}</button>`
+      });
+
+      const roleSel = document.getElementById('usr-role');
+      const roleHint = document.getElementById('usr-role-hint');
+      if (roleSel && roleHint) {
+        roleSel.addEventListener('change', () => {
+          roleHint.textContent = (RBAC_ROLES[roleSel.value] && RBAC_ROLES[roleSel.value].summary) || '';
+        });
+      }
+      const genBtn = document.getElementById('usr-gen-pw');
+      if (genBtn) {
+        genBtn.addEventListener('click', () => {
+          const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#$';
+          const arr = new Uint32Array(12);
+          crypto.getRandomValues(arr);
+          document.getElementById('usr-password').value = Array.from(arr, n => chars[n % chars.length]).join('');
+        });
+      }
+
+      document.getElementById('save-user-btn').addEventListener('click', async () => {
+        const fullName = document.getElementById('usr-name').value.trim();
+        const role = document.getElementById('usr-role').value;
+        if (!fullName) { showToast('Full name is required.', 'error'); return; }
+
+        const btn = document.getElementById('save-user-btn');
+        btn.disabled = true; btn.textContent = existing ? 'Updating...' : 'Creating...';
+        try {
+          if (existing) {
+            const isActive = isSelf ? true : document.getElementById('usr-active').checked;
+            const data = await invokeAdminUsers({
+              action: 'update',
+              user_id: existing.id,
+              full_name: fullName,
+              role: isSelf ? existing.role : role,
+              is_active: isActive
+            });
+            if (data.user) {
+              const idx = teamUsers.findIndex(u => u.id === existing.id);
+              if (idx !== -1) teamUsers[idx] = data.user;
+              if (isSelf) currentProfile = data.user;
+            }
+            closeModal();
+            render();
+            showToast('User profile updated.');
+          } else {
+            const emailCheck = validateEmail(document.getElementById('usr-email').value);
+            const password = document.getElementById('usr-password').value;
+            if (!emailCheck.ok || !emailCheck.value) { throw new Error(emailCheck.error || 'Valid email is required.'); }
+            if (!password || password.length < 8) { throw new Error('Password must be at least 8 characters.'); }
+
+            const data = await invokeAdminUsers({
+              action: 'create',
+              email: emailCheck.value,
+              full_name: fullName,
+              password,
+              role
+            });
+            if (data.user) teamUsers.push(data.user);
+            closeModal();
+            render();
+            showToast(`Created ${emailCheck.value} as ${RBAC_ROLES[role].label}.`);
+          }
+        } catch (err) {
+          btn.disabled = false; btn.textContent = existing ? 'Update User Profile' : 'Create User Account';
+          showToast(err && err.message ? err.message : 'Failed to save user.', 'error');
+        }
+      });
+    }
+
+    function openResetPasswordModal(userId) {
+      if (!canManageUsers()) { showToast('Only Admin can reset user passwords.', 'error'); return; }
+      const u = teamUsers.find(x => x.id === userId);
+      if (!u) return;
+      openModal({
+        title: `Reset Password — ${u.email}`,
+        bodyHTML: `
+          <div class="form-group">
+            <label class="form-label">New Password (min 8 characters) *</label>
+            <input class="input tabular" id="rst-pw-input" type="text" minlength="8" placeholder="Enter new password" />
+          </div>
+        `,
+        footerHTML: `<button class="btn btn-outline" data-action="close-modal">Cancel</button><button class="btn btn-primary" id="confirm-rst-pw">Set New Password</button>`
+      });
+      document.getElementById('confirm-rst-pw').addEventListener('click', async () => {
+        const pw = document.getElementById('rst-pw-input').value;
+        if (!pw || pw.length < 8) { showToast('Password must be at least 8 characters.', 'error'); return; }
+        const btn = document.getElementById('confirm-rst-pw');
+        btn.disabled = true; btn.textContent = 'Updating...';
+        try {
+          await invokeAdminUsers({ action: 'reset_password', user_id: u.id, password: pw });
+          closeModal();
+          showToast(`Password updated for ${u.email}.`);
+        } catch (err) {
+          btn.disabled = false; btn.textContent = 'Set New Password';
+          showToast(err && err.message ? err.message : 'Password reset failed.', 'error');
+        }
+      });
+    }
+
     function renderSettingsView() {
+      if (!canManageSettings()) return `<div class="card card-body text-danger fw-600">Access denied: only Admin can view or edit Company Settings &amp; Backups.</div>`;
       const s = db.settings, tab = ui.settingsTab || 'company';
       const upiSample = s.upiId ? `upi://pay?pa=${encodeURIComponent(s.upiId)}&pn=${encodeURIComponent(s.companyName || 'IraSoft')}&cu=INR` : '';
       const invPreview = formatDocNumber(s.invoiceFormat, todayISO(), 1, s.fyStartMonth);
@@ -4310,6 +4650,7 @@
     }
 
     function handleRestoreFile(file) {
+      if (!canManageSettings()) { showToast('Only Admin can restore backups.', 'error'); return; }
       if (!file) return;
       const reader = new FileReader();
       reader.onload = () => {
@@ -4334,6 +4675,7 @@
     }
 
     function handleLogoUpload(file) {
+      if (!canManageSettings()) { showToast('Only Admin can update the company logo.', 'error'); return; }
       if (!file) return;
       if (file.size > 2 * 1024 * 1024) { showToast('Logo image must be under 2 MB.', 'error'); return; }
       const reader = new FileReader();
@@ -4347,7 +4689,7 @@
           canvas.getContext('2d').drawImage(img, 0, 0, w, h);
           const dataUrl = canvas.toDataURL('image/png');
           const next = { ...db.settings, logoDataUrl: dataUrl };
-          const res = await sb.from('company_settings').upsert(settingsToRow(next, currentUser.id), { onConflict: 'user_id' });
+          const res = await sb.from('company_settings').upsert(settingsToRow(next, currentUser.id), { onConflict: 'id' });
           if (res.error) { showToast(res.error.message, 'error'); return; }
           db.settings = next;
           render();
@@ -4369,7 +4711,7 @@
     // Auth forms delegation
     document.addEventListener('submit', async (e) => {
       const id = e.target.id;
-      if (!['sb-connect-form', 'auth-signin-form', 'auth-signup-form', 'auth-forgot-form', 'auth-recovery-form'].includes(id)) return;
+      if (!['sb-connect-form', 'auth-signin-form', 'auth-forgot-form', 'auth-recovery-form'].includes(id)) return;
       e.preventDefault();
       authErrorMsg = ''; authInfoMsg = '';
 
@@ -4400,22 +4742,6 @@
             currentUser = data.user;
             authMode = 'loading'; renderAuthOrApp();
             await loadCloudData(false);
-          }
-        } else if (id === 'auth-signup-form') {
-          const email = document.getElementById('auth-email').value.trim();
-          const password = document.getElementById('auth-password').value;
-          const confirmPw = document.getElementById('auth-password-confirm').value;
-          if (password !== confirmPw) throw new Error('Passwords do not match.');
-          const { data, error } = await sb.auth.signUp({ email, password });
-          if (error) throw error;
-          if (data && data.session && data.user) {
-            currentUser = data.user;
-            authMode = 'loading'; renderAuthOrApp();
-            await loadCloudData(false);
-          } else {
-            authMode = 'signin';
-            authInfoMsg = 'Account created! Check your email to confirm, then sign in.';
-            renderAuthScreen();
           }
         } else if (id === 'auth-forgot-form') {
           const email = document.getElementById('auth-email').value.trim();
@@ -4452,11 +4778,12 @@
         case 'edit-sb-config': authErrorMsg = ''; authInfoMsg = ''; authMode = 'needs_config'; renderAuthScreen(); break;
         case 'sign-out':
           if (sb) await sb.auth.signOut();
-          currentUser = null; authMode = 'signin'; renderAuthOrApp();
+          currentUser = null; currentProfile = null; teamUsers = []; authMode = 'signin'; renderAuthOrApp();
           break;
         case 'sync-cloud': await loadCloudData(true); break;
         case 'dismiss-legacy-banner': ui.legacyBannerDismissed = true; renderBanners(); break;
         case 'migrate-legacy-local': {
+          if (!canManageSettings()) { showToast('Only Admin can import workspace data.', 'error'); break; }
           try {
             const raw = JSON.parse(localStorage.getItem(LOCAL_LEGACY_KEY) || 'null');
             if (!raw) { showToast('No local data found.', 'warning'); break; }
@@ -4474,8 +4801,12 @@
         }
         case 'nav': navigate(target.dataset.route); break;
         case 'close-modal': closeModal(); break;
-        case 'quick-backup': exportJSONBackup(); break;
+        case 'quick-backup':
+          if (!canManageSettings()) { showToast('Only Admin can export workspace backups.', 'error'); break; }
+          exportJSONBackup();
+          break;
         case 'clear-demo-data':
+          if (!canManageSettings()) { showToast('Only Admin can clear workspace records.', 'error'); break; }
           confirmDialog({
             title: 'Clear All Records', confirmLabel: 'Clear Records',
             message: 'Delete all invoices, quotations, credit notes, payments, clients, and items in Supabase? Company & Bank Settings will be kept.',
@@ -4483,6 +4814,7 @@
           });
           break;
         case 'load-demo-data':
+          if (!canManageSettings()) { showToast('Only Admin can load sample data.', 'error'); break; }
           confirmDialog({
             title: 'Load Sample Demo Data', danger: false, confirmLabel: 'Load Demo Data',
             message: 'Populate your Supabase database with IraSoft Technologies sample clients, services, and invoices?',
@@ -4496,6 +4828,7 @@
           });
           break;
         case 'factory-reset':
+          if (!canManageSettings()) { showToast('Only Admin can reset workspace data.', 'error'); break; }
           confirmDialog({
             title: 'Reset Everything', confirmLabel: 'Reset Everything',
             message: 'Delete ALL records and reset company settings in Supabase to defaults?',
@@ -4513,9 +4846,10 @@
           navigate('preview');
           break;
         case 'mark-doc-sent': {
+          if (!canWriteDocs()) { showToast('Read-only access: only Admin or Staff can update document status.', 'error'); break; }
           const d = db.documents.find(x => x.id === id);
           if (!d) break;
-          const res = await sb.from('documents').update({ status: 'sent' }).eq('id', id).eq('user_id', currentUser.id);
+          const res = await sb.from('documents').update({ status: 'sent' }).eq('id', id);
           if (res.error) { showToast(res.error.message, 'error'); break; }
           d.status = 'sent';
           render();
@@ -4523,13 +4857,14 @@
           break;
         }
         case 'delete-doc': {
+          if (!canDeleteRecords()) { showToast('Only Admin can delete documents.', 'error'); break; }
           const doc = db.documents.find(d => d.id === id);
           if (!doc) break;
           confirmDialog({
             title: `Delete ${doc.docNumber}`, confirmLabel: 'Delete Document',
             message: `Permanently delete ${doc.docNumber} from Supabase?`,
             onConfirm: async () => {
-              const res = await sb.from('documents').delete().eq('id', id).eq('user_id', currentUser.id);
+              const res = await sb.from('documents').delete().eq('id', id);
               if (res.error) throw res.error;
               db.documents = db.documents.filter(d => d.id !== id);
               db.payments = db.payments.filter(p => p.invoiceId !== id);
@@ -4541,13 +4876,14 @@
         }
         case 'open-payment-modal': openPaymentModal(id); break;
         case 'delete-payment': {
+          if (!canDeleteRecords()) { showToast('Only Admin can delete payment records.', 'error'); break; }
           const pay = db.payments.find(p => p.id === id);
           if (!pay) break;
           confirmDialog({
             title: 'Delete Payment Record', confirmLabel: 'Delete Payment',
             message: `Remove recorded payment of ${formatINR(pay.amount)} dated ${formatDateIN(pay.date)}?`,
             onConfirm: async () => {
-              const res = await sb.from('payments').delete().eq('id', id).eq('user_id', currentUser.id);
+              const res = await sb.from('payments').delete().eq('id', id);
               if (res.error) throw res.error;
               db.payments = db.payments.filter(p => p.id !== id);
               showToast('Payment deleted.');
@@ -4601,13 +4937,14 @@
         case 'open-client-modal': openClientModal(id || ''); break;
         case 'invoice-for-client': startNewDoc('invoice', id); break;
         case 'delete-client': {
+          if (!canDeleteRecords()) { showToast('Only Admin can delete clients.', 'error'); break; }
           const cl = db.clients.find(c => c.id === id);
           if (!cl) break;
           confirmDialog({
             title: `Delete ${cl.company || cl.name}`, confirmLabel: 'Delete Client',
             message: `Remove ${cl.company || cl.name} from Supabase? Existing invoices retain their address snapshot.`,
             onConfirm: async () => {
-              const res = await sb.from('clients').delete().eq('id', id).eq('user_id', currentUser.id);
+              const res = await sb.from('clients').delete().eq('id', id);
               if (res.error) throw res.error;
               db.clients = db.clients.filter(c => c.id !== id);
               showToast('Client deleted.'); render();
@@ -4617,13 +4954,14 @@
         }
         case 'open-product-modal': openProductModal(id || ''); break;
         case 'delete-product': {
+          if (!canDeleteRecords()) { showToast('Only Admin can delete items.', 'error'); break; }
           const pr = db.products.find(p => p.id === id);
           if (!pr) break;
           confirmDialog({
             title: `Delete ${pr.name}`, confirmLabel: 'Delete Item',
             message: `Remove "${pr.name}" from your catalog?`,
             onConfirm: async () => {
-              const res = await sb.from('products').delete().eq('id', id).eq('user_id', currentUser.id);
+              const res = await sb.from('products').delete().eq('id', id);
               if (res.error) throw res.error;
               db.products = db.products.filter(p => p.id !== id);
               showToast('Item deleted.'); render();
@@ -4664,14 +5002,70 @@
         }
         case 'export-all-invoices-csv': downloadCSV(buildExportRows('all_invoices'), `irasoft-all-invoices-${todayISO()}.csv`); break;
         case 'set-settings-tab': ui.settingsTab = target.dataset.tab; render(); break;
+        case 'open-user-modal': openUserModal(id || ''); break;
+        case 'reset-user-pw': openResetPasswordModal(id); break;
+        case 'refresh-users':
+          if (!canManageUsers()) { showToast('Only Admin can refresh team members.', 'error'); break; }
+          try {
+            const data = await invokeAdminUsers({ action: 'list' });
+            if (Array.isArray(data.users)) teamUsers = data.users;
+            render();
+            showToast('Team list refreshed.');
+          } catch (err) {
+            showToast(err && err.message ? err.message : 'Failed to refresh users.', 'error');
+          }
+          break;
+        case 'toggle-user-active': {
+          if (!canManageUsers()) { showToast('Only Admin can update user status.', 'error'); break; }
+          const u = teamUsers.find(x => x.id === id);
+          if (!u) break;
+          if (currentUser && u.id === currentUser.id) { showToast('You cannot disable your own account.', 'error'); break; }
+          const nextActive = u.is_active === false;
+          confirmDialog({
+            title: `${nextActive ? 'Enable' : 'Disable'} ${u.email}`,
+            danger: !nextActive,
+            confirmLabel: nextActive ? 'Enable Account' : 'Disable Account',
+            message: nextActive ? `Re-enable portal sign-in for ${u.email}?` : `Immediately block ${u.email} from signing in to the billing portal?`,
+            onConfirm: async () => {
+              const data = await invokeAdminUsers({ action: 'update', user_id: u.id, is_active: nextActive });
+              if (data.user) {
+                const idx = teamUsers.findIndex(x => x.id === u.id);
+                if (idx !== -1) teamUsers[idx] = data.user;
+              }
+              render();
+              showToast(`${u.email} ${nextActive ? 'enabled' : 'disabled'}.`);
+            }
+          });
+          break;
+        }
+        case 'delete-user': {
+          if (!canManageUsers()) { showToast('Only Admin can delete users.', 'error'); break; }
+          const u = teamUsers.find(x => x.id === id);
+          if (!u) break;
+          if (currentUser && u.id === currentUser.id) { showToast('You cannot delete your own account.', 'error'); break; }
+          confirmDialog({
+            title: `Delete User ${u.email}`,
+            confirmLabel: 'Delete Permanently',
+            message: `Permanently delete ${u.email} (${u.full_name || u.role}) from Supabase Auth & Team Profiles? Invoices and clients created by this user will remain safely in the IraSoft workspace.`,
+            onConfirm: async () => {
+              await invokeAdminUsers({ action: 'delete', user_id: u.id });
+              teamUsers = teamUsers.filter(x => x.id !== u.id);
+              render();
+              showToast(`Deleted user ${u.email}.`);
+            }
+          });
+          break;
+        }
         case 'reset-logo': {
+          if (!canManageSettings()) { showToast('Only Admin can change company settings.', 'error'); break; }
           const next = { ...db.settings, logoDataUrl: '' };
-          const res = await sb.from('company_settings').upsert(settingsToRow(next, currentUser.id), { onConflict: 'user_id' });
+          const res = await sb.from('company_settings').upsert(settingsToRow(next, currentUser.id), { onConflict: 'id' });
           if (res.error) { showToast(res.error.message, 'error'); break; }
           db.settings = next; render(); showToast('Reverted to default logo.');
           break;
         }
         case 'save-settings-company': {
+          if (!canManageSettings()) { showToast('Only Admin can change company settings.', 'error'); break; }
           const name = document.getElementById('set-company-name').value.trim(), website = document.getElementById('set-website').value.trim();
           const phoneCheck = validatePhone(document.getElementById('set-phone').value), emailCheck = validateEmail(document.getElementById('set-email').value);
           const gstCheck = validateGSTIN(document.getElementById('set-gstin').value, true), panCheck = validatePAN(document.getElementById('set-pan').value);
@@ -4683,35 +5077,38 @@
           if (!gstCheck.ok) { showToast(gstCheck.error, 'error'); break; }
           if (!panCheck.ok) { showToast(panCheck.error, 'error'); break; }
           const next = { ...db.settings, companyName: name, website, phone: phoneCheck.value, email: emailCheck.value, gstin: gstCheck.value || 'Not Registered', pan: panCheck.value, stateCode, stateName: getStateName(stateCode), authorizedSignatory: signatory || 'Authorized Signatory', address };
-          const res = await sb.from('company_settings').upsert(settingsToRow(next, currentUser.id), { onConflict: 'user_id' });
+          const res = await sb.from('company_settings').upsert(settingsToRow(next, currentUser.id), { onConflict: 'id' });
           if (res.error) { showToast(res.error.message, 'error'); break; }
           db.settings = next; render(); showToast('Company details saved to Supabase.');
           break;
         }
         case 'save-settings-bank': {
+          if (!canManageSettings()) { showToast('Only Admin can change bank settings.', 'error'); break; }
           const ifscCheck = validateIFSC(document.getElementById('set-bank-ifsc').value), upiCheck = validateUPI(document.getElementById('set-upi-id').value);
           if (!ifscCheck.ok) { showToast(ifscCheck.error, 'error'); break; }
           if (!upiCheck.ok) { showToast(upiCheck.error, 'error'); break; }
           const next = { ...db.settings, bankAccountName: document.getElementById('set-bank-acname').value.trim(), bankAccountNumber: document.getElementById('set-bank-acno').value.trim(), bankIfsc: ifscCheck.value, bankName: document.getElementById('set-bank-name').value.trim(), bankBranch: document.getElementById('set-bank-branch').value.trim(), upiId: upiCheck.value };
-          const res = await sb.from('company_settings').upsert(settingsToRow(next, currentUser.id), { onConflict: 'user_id' });
+          const res = await sb.from('company_settings').upsert(settingsToRow(next, currentUser.id), { onConflict: 'id' });
           if (res.error) { showToast(res.error.message, 'error'); break; }
           db.settings = next; render(); showToast('Bank & UPI settings saved.');
           break;
         }
         case 'save-settings-branding': {
+          if (!canManageSettings()) { showToast('Only Admin can change branding.', 'error'); break; }
           const p = document.getElementById('set-color-primary').value.trim(), s = document.getElementById('set-color-secondary').value.trim();
           if (!/^#[0-9A-Fa-f]{6}$/.test(p) || !/^#[0-9A-Fa-f]{6}$/.test(s)) { showToast('Use valid 6-digit hex colors.', 'error'); break; }
           const next = { ...db.settings, primaryColor: p.toUpperCase(), secondaryColor: s.toUpperCase() };
-          const res = await sb.from('company_settings').upsert(settingsToRow(next, currentUser.id), { onConflict: 'user_id' });
+          const res = await sb.from('company_settings').upsert(settingsToRow(next, currentUser.id), { onConflict: 'id' });
           if (res.error) { showToast(res.error.message, 'error'); break; }
           db.settings = next; render(); showToast('Brand colors saved.');
           break;
         }
         case 'save-settings-invoicing': {
+          if (!canManageSettings()) { showToast('Only Admin can change invoicing preferences.', 'error'); break; }
           const invFmt = document.getElementById('set-inv-fmt').value.trim(), qtnFmt = document.getElementById('set-qtn-fmt').value.trim(), cnFmt = document.getElementById('set-cn-fmt').value.trim();
           if (!invFmt || !qtnFmt || !cnFmt) { showToast('Numbering formats cannot be empty.', 'error'); break; }
           const next = { ...db.settings, invoiceFormat: invFmt, quotationFormat: qtnFmt, creditNoteFormat: cnFmt, fyStartMonth: Number(document.getElementById('set-fy-month').value) || 4, defaultGstRate: Number(document.getElementById('set-def-gst').value) || 0, defaultPaymentTermsDays: Math.max(0, Number(document.getElementById('set-def-terms-days').value) || 0), roundOffEnabled: document.getElementById('set-roundoff').checked, defaultNotes: document.getElementById('set-def-notes').value, defaultTerms: document.getElementById('set-def-terms').value };
-          const res = await sb.from('company_settings').upsert(settingsToRow(next, currentUser.id), { onConflict: 'user_id' });
+          const res = await sb.from('company_settings').upsert(settingsToRow(next, currentUser.id), { onConflict: 'id' });
           if (res.error) { showToast(res.error.message, 'error'); break; }
           db.settings = next; render(); showToast('Invoicing preferences saved.');
           break;
