@@ -8,6 +8,11 @@ Custom GST Invoicing & Billing web application for **IraSoft Technologies** (`bi
 - `config.js` — Supabase Project URL and public publishable key.
 - `supabase-schema.sql` — PostgreSQL schema with `public.user_profiles`, `private.get_my_role()`, singleton `company_settings`, indexes, triggers, and RBAC RLS policies.
 - `supabase/functions/admin-users/index.ts` — Admin-only Edge Function (`verify_jwt: true`) to create, edit roles/active status, reset passwords, and delete users.
+- `supabase/functions/send-document-email/index.ts` — Automated transactional email Edge Function (`verify_jwt: true`, Resend API + attached PDF) that automatically emails confirmed invoices and quotations/proformas to clients.
+
+## Automated Confirmation Emails (Resend)
+- Confirming an Invoice (`Issued / Sent` or `Confirm & Send`), confirming a Quotation (`Sent` / `Accepted`), or converting a Quotation to an Invoice automatically emails the client a branded HTML summary + attached A4 PDF via `send-document-email`.
+- Set `RESEND_API_KEY` (and optionally `EMAIL_FROM`, e.g. `IraSoft Technologies <billing@irasofttech.in>`) under **Supabase Dashboard → Edge Functions → Secrets**.
 
 ## Access Control & RBAC Roles
 - Public signup is disabled in the UI and gated at the database layer via `public.user_profiles` allowlist + PostgreSQL RLS.
