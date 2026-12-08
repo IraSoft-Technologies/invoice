@@ -4273,7 +4273,7 @@
         holder.style.position = 'fixed';
         holder.style.left = '-9999px';
         holder.style.top = '0';
-        holder.style.width = '200mm'; // Exact A4 printable width with 8mm left/right PDF margins
+        holder.style.width = '194mm'; // Exact A4 printable width with 8mm left/right PDF margins
         holder.style.background = '#FFFFFF';
         const liveSheet = (ui.route === 'preview' && ui.previewDocId === doc.id) ? document.getElementById('a4-sheet') : null;
         let clone;
@@ -4310,7 +4310,7 @@
           margin: [8, 8, 8, 8],
           filename: safeFile,
           image: { type: 'jpeg', quality },
-          html2canvas: { scale, useCORS: true, backgroundColor: '#FFFFFF', scrollX: 0, scrollY: 0, windowWidth: 1100 },
+          html2canvas: { scale, useCORS: true, backgroundColor: '#FFFFFF' },
           jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
           pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
         };
