@@ -247,6 +247,40 @@ CREATE INDEX IF NOT EXISTS idx_doc_counters_user_id
   ON public.doc_counters (user_id);
 
 -- ----------------------------------------------------------------------------
+-- 8. Business Expenses & Input GST (ITC Tracking for GSTR-3B & P&L)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.expenses (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE SET NULL,
+  expense_date date NOT NULL,
+  vendor_name text NOT NULL,
+  vendor_gstin text NOT NULL DEFAULT 'Not Registered',
+  bill_number text NOT NULL DEFAULT '',
+  category text NOT NULL DEFAULT 'Other',
+  gst_type text NOT NULL DEFAULT 'nongst' CHECK (gst_type IN ('intra', 'inter', 'nongst')),
+  place_of_supply_code text NOT NULL DEFAULT '37',
+  place_of_supply_name text NOT NULL DEFAULT 'Andhra Pradesh',
+  taxable_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (taxable_amount >= 0),
+  gst_rate numeric(5,2) NOT NULL DEFAULT 0 CHECK (gst_rate BETWEEN 0 AND 100),
+  cgst_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (cgst_amount >= 0),
+  sgst_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (sgst_amount >= 0),
+  igst_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (igst_amount >= 0),
+  total_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (total_amount >= 0),
+  itc_eligible boolean NOT NULL DEFAULT false,
+  payment_mode text NOT NULL DEFAULT 'UPI',
+  reference text NOT NULL DEFAULT '',
+  notes text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_expenses_user_date
+  ON public.expenses (user_id, expense_date DESC);
+
+CREATE INDEX IF NOT EXISTS idx_expenses_date
+  ON public.expenses (expense_date DESC);
+
+-- ----------------------------------------------------------------------------
 -- Updated_at Triggers
 -- ----------------------------------------------------------------------------
 DROP TRIGGER IF EXISTS trg_user_profiles_updated_at ON public.user_profiles;
@@ -274,6 +308,11 @@ CREATE TRIGGER trg_documents_updated_at
   BEFORE UPDATE ON public.documents
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
+DROP TRIGGER IF EXISTS trg_expenses_updated_at ON public.expenses;
+CREATE TRIGGER trg_expenses_updated_at
+  BEFORE UPDATE ON public.expenses
+  FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
 -- ----------------------------------------------------------------------------
 -- Least-Privilege Grants & Row-Level Security (RLS)
 -- ----------------------------------------------------------------------------
@@ -285,7 +324,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   public.products,
   public.documents,
   public.payments,
-  public.doc_counters
+  public.doc_counters,
+  public.expenses
 TO authenticated;
 
 ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
@@ -295,6 +335,7 @@ ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.doc_counters ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.expenses ENABLE ROW LEVEL SECURITY;
 
 -- user_profiles: own profile readable by user; admins can read all.
 -- No client-side INSERT/UPDATE/DELETE policies (managed strictly via admin-users Edge Function).
@@ -433,6 +474,28 @@ CREATE POLICY "RBAC update doc_counters"
 DROP POLICY IF EXISTS "RBAC admin delete doc_counters" ON public.doc_counters;
 CREATE POLICY "RBAC admin delete doc_counters"
   ON public.doc_counters FOR DELETE TO authenticated
+  USING ((select private.get_my_role()) = 'admin');
+
+-- expenses: active users read; admin/staff/accountant insert & update; admin-only delete
+DROP POLICY IF EXISTS "RBAC read expenses" ON public.expenses;
+CREATE POLICY "RBAC read expenses"
+  ON public.expenses FOR SELECT TO authenticated
+  USING ((select private.get_my_role()) = ANY (ARRAY['admin'::text, 'staff'::text, 'accountant'::text, 'viewer'::text]));
+
+DROP POLICY IF EXISTS "RBAC write expenses" ON public.expenses;
+CREATE POLICY "RBAC write expenses"
+  ON public.expenses FOR INSERT TO authenticated
+  WITH CHECK ((select private.get_my_role()) = ANY (ARRAY['admin'::text, 'staff'::text, 'accountant'::text]));
+
+DROP POLICY IF EXISTS "RBAC update expenses" ON public.expenses;
+CREATE POLICY "RBAC update expenses"
+  ON public.expenses FOR UPDATE TO authenticated
+  USING ((select private.get_my_role()) = ANY (ARRAY['admin'::text, 'staff'::text, 'accountant'::text]))
+  WITH CHECK ((select private.get_my_role()) = ANY (ARRAY['admin'::text, 'staff'::text, 'accountant'::text]));
+
+DROP POLICY IF EXISTS "RBAC admin delete expenses" ON public.expenses;
+CREATE POLICY "RBAC admin delete expenses"
+  ON public.expenses FOR DELETE TO authenticated
   USING ((select private.get_my_role()) = 'admin');
 
 -- Refresh PostgREST schema cache immediately

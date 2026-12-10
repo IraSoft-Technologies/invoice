@@ -1643,6 +1643,18 @@
       const GST_RATES = [0, 5, 12, 18, 28];
       const UNIT_OPTIONS = ['Nos', 'Hrs', 'Days', 'Months', 'Project', 'License', 'Set', 'Unit', 'Kg', 'Sq.ft'];
       const PAYMENT_MODES = ['UPI', 'NEFT / RTGS / IMPS', 'Bank Transfer', 'Cheque', 'Cash', 'Card', 'Other'];
+      const EXPENSE_CATEGORIES = [
+        'Cloud & Hosting',
+        'Software / SaaS',
+        'Hardware & Equipment',
+        'Office & Rent',
+        'Professional Fees',
+        'Marketing & Ads',
+        'Travel & Utilities',
+        'Subcontractor / Outsourcing',
+        'Salaries & Wages',
+        'Bank & Other Charges'
+      ];
       const PAYMENT_TERMS_OPTIONS = [
         { label: 'Due on Receipt', days: 0 },
         { label: 'Net 7 Days', days: 7 },
@@ -2135,6 +2147,12 @@
           { id: uuid(), invoiceId: inv2, date: addDaysISO(d2, 6), amount: 20000, mode: 'UPI', reference: 'UPI/628491042811', notes: 'Advance partial payment' }
         ];
 
+        const expenses = [
+          normalizeExpenseObj({ id: uuid(), date: d1, vendorName: 'Amazon Web Services India Pvt Ltd', vendorGstin: '29AABCA1234F1Z2', billNumber: 'AWS-IN-2026-0142', category: 'Cloud & Hosting', gstType: 'inter', placeOfSupplyCode: '29', taxableAmount: 12000, gstRate: 18, itcEligible: true, paymentMode: 'Card', reference: 'HDFC-CC-8841', notes: 'Production cloud servers & S3 storage' }, settings.stateCode),
+          normalizeExpenseObj({ id: uuid(), date: d2, vendorName: 'Vizag Co-Work Spaces LLP', vendorGstin: '37AABCV9876M1Z5', billNumber: 'VCW/26-27/118', category: 'Office & Rent', gstType: 'intra', placeOfSupplyCode: '37', taxableAmount: 18000, gstRate: 18, itcEligible: true, paymentMode: 'NEFT / RTGS / IMPS', reference: 'HDFCN202699210', notes: 'Monthly office cabin lease' }, settings.stateCode),
+          normalizeExpenseObj({ id: uuid(), date: d4, vendorName: 'Sri Sai Stationers & Pantry', vendorGstin: 'Not Registered', billNumber: 'CASH-409', category: 'Travel & Utilities', gstType: 'nongst', placeOfSupplyCode: '37', taxableAmount: 2450, gstRate: 0, itcEligible: false, paymentMode: 'Cash', reference: '', notes: 'Office supplies (non-GST)' }, settings.stateCode)
+        ];
+
         return {
           version: 1,
           settings,
@@ -2142,6 +2160,7 @@
           products,
           documents,
           payments,
+          expenses,
           counters: { invoice: { [fy.fyKey]: 3 }, quotation: { [fy.fyKey]: 1 }, credit_note: { [fy.fyKey]: 0 } }
         };
       }
@@ -2228,6 +2247,8 @@
           notes: String(p.notes || '')
         })) : [];
 
+        const expenses = Array.isArray(raw && raw.expenses) ? raw.expenses.map(e => normalizeExpenseObj(e, s.stateCode)) : [];
+
         return {
           version: 1,
           settings: s,
@@ -2235,6 +2256,7 @@
           products,
           documents,
           payments,
+          expenses,
           counters: (raw && raw.counters && typeof raw.counters === 'object') ? {
             invoice: raw.counters.invoice || {},
             quotation: raw.counters.quotation || {},
@@ -2258,22 +2280,22 @@
         admin: {
           label: 'Admin',
           badgeClass: 'badge-paid',
-          summary: 'Full access: manage team & roles, company settings, billing documents, payments, and delete records.'
+          summary: 'Full access: manage team & roles, company settings, billing documents, payments, expenses, and delete records.'
         },
         staff: {
           label: 'Staff (Billing)',
           badgeClass: 'badge-sent',
-          summary: 'Create/edit invoices, quotations, credit notes, clients, products, and record payments. Cannot delete or change company/team settings.'
+          summary: 'Create/edit invoices, quotations, credit notes, clients, products, payments, and expenses. Cannot delete or change company/team settings.'
         },
         accountant: {
           label: 'Accountant',
           badgeClass: 'badge-converted',
-          summary: 'Read all documents/clients/products, record payments, download A4 PDFs, and export Sales/GST CSV & Excel reports.'
+          summary: 'Read all documents/clients/products, record payments & business expenses, download A4 PDFs, and export GST/P&L CSV & Excel reports.'
         },
         viewer: {
           label: 'Viewer (Read-Only)',
           badgeClass: 'badge-draft',
-          summary: 'View dashboard, documents, reports, and download/print A4 PDFs. Cannot create, edit, or delete records.'
+          summary: 'View dashboard, documents, expenses, reports, and download/print A4 PDFs. Cannot create, edit, or delete records.'
         }
       };
 
@@ -2284,6 +2306,7 @@
       }
       function canWriteDocs() { const r = userRole(); return r === 'admin' || r === 'staff'; }
       function canRecordPayments() { const r = userRole(); return r === 'admin' || r === 'staff' || r === 'accountant'; }
+      function canRecordExpenses() { return canRecordPayments(); }
       function canDeleteRecords() { return userRole() === 'admin'; }
       function canManageSettings() { return userRole() === 'admin'; }
       function canManageUsers() { return userRole() === 'admin'; }
@@ -2324,6 +2347,7 @@
         products: [],
         documents: [],
         payments: [],
+        expenses: [],
         counters: { invoice: {}, quotation: {}, credit_note: {} }
       };
 
@@ -2337,6 +2361,9 @@
         productSearch: '',
         productFilter: 'all',
         paymentSearch: '',
+        expenseSearch: '',
+        expenseCatFilter: 'all',
+        expenseGstFilter: 'all',
         reportTab: 'sales',
         reportFrom: '',
         reportTo: '',
@@ -2586,6 +2613,108 @@
         };
       }
 
+      function calculateExpenseTax(taxableAmount, gstRate, gstType = 'intra') {
+        const taxable = Math.max(0, round2(Number(taxableAmount) || 0));
+        const type = ['intra', 'inter', 'nongst'].includes(gstType) ? gstType : 'intra';
+        const rate = type === 'nongst' ? 0 : Math.max(0, round2(Number(gstRate) || 0));
+        let cgst = 0, sgst = 0, igst = 0;
+        if (rate > 0) {
+          if (type === 'intra') {
+            cgst = round2((taxable * (rate / 2)) / 100);
+            sgst = round2((taxable * (rate / 2)) / 100);
+          } else if (type === 'inter') {
+            igst = round2((taxable * rate) / 100);
+          }
+        }
+        const totalGst = round2(cgst + sgst + igst);
+        return {
+          taxableAmount: taxable,
+          gstRate: rate,
+          cgstAmount: cgst,
+          sgstAmount: sgst,
+          igstAmount: igst,
+          totalGst,
+          totalAmount: round2(taxable + totalGst)
+        };
+      }
+
+      function normalizeExpenseObj(e, defaultStateCode) {
+        const fallbackState = String(defaultStateCode || (typeof db !== 'undefined' && db.settings && db.settings.stateCode) || '37').padStart(2, '0');
+        const gstType = ['intra', 'inter', 'nongst'].includes(e && e.gstType) ? e.gstType : 'intra';
+        const posCode = String((e && e.placeOfSupplyCode) || fallbackState).padStart(2, '0');
+        const tax = calculateExpenseTax(e && e.taxableAmount, e && e.gstRate, gstType);
+        return {
+          id: String((e && e.id) || uuid()),
+          date: String((e && (e.date || e.expenseDate)) || todayISO()),
+          vendorName: String((e && e.vendorName) || '').trim(),
+          vendorGstin: String((e && e.vendorGstin) || '').trim().toUpperCase(),
+          billNumber: String((e && e.billNumber) || '').trim(),
+          category: String((e && e.category) || 'Cloud & Hosting'),
+          gstType,
+          placeOfSupplyCode: posCode,
+          placeOfSupplyName: getStateName(posCode),
+          taxableAmount: tax.taxableAmount,
+          gstRate: tax.gstRate,
+          cgstAmount: e && e.cgstAmount !== undefined ? round2(Math.max(0, Number(e.cgstAmount) || 0)) : tax.cgstAmount,
+          sgstAmount: e && e.sgstAmount !== undefined ? round2(Math.max(0, Number(e.sgstAmount) || 0)) : tax.sgstAmount,
+          igstAmount: e && e.igstAmount !== undefined ? round2(Math.max(0, Number(e.igstAmount) || 0)) : tax.igstAmount,
+          totalAmount: e && e.totalAmount !== undefined ? round2(Math.max(0, Number(e.totalAmount) || 0)) : tax.totalAmount,
+          itcEligible: gstType !== 'nongst' && (e ? e.itcEligible !== false : true),
+          paymentMode: String((e && e.paymentMode) || 'UPI'),
+          reference: String((e && e.reference) || ''),
+          notes: String((e && e.notes) || '')
+        };
+      }
+
+      function expenseToRow(e, userId) {
+        const n = normalizeExpenseObj(e);
+        return {
+          id: n.id,
+          user_id: userId,
+          expense_date: n.date,
+          vendor_name: n.vendorName,
+          vendor_gstin: n.vendorGstin,
+          bill_number: n.billNumber,
+          category: n.category,
+          gst_type: n.gstType,
+          place_of_supply_code: n.placeOfSupplyCode,
+          place_of_supply_name: n.placeOfSupplyName,
+          taxable_amount: n.taxableAmount,
+          gst_rate: n.gstRate,
+          cgst_amount: n.cgstAmount,
+          sgst_amount: n.sgstAmount,
+          igst_amount: n.igstAmount,
+          total_amount: n.totalAmount,
+          itc_eligible: n.itcEligible,
+          payment_mode: n.paymentMode,
+          reference: n.reference,
+          notes: n.notes
+        };
+      }
+
+      function rowToExpense(row) {
+        return normalizeExpenseObj({
+          id: row.id,
+          date: row.expense_date,
+          vendorName: row.vendor_name,
+          vendorGstin: row.vendor_gstin,
+          billNumber: row.bill_number,
+          category: row.category,
+          gstType: row.gst_type,
+          placeOfSupplyCode: row.place_of_supply_code,
+          taxableAmount: row.taxable_amount,
+          gstRate: row.gst_rate,
+          cgstAmount: row.cgst_amount,
+          sgstAmount: row.sgst_amount,
+          igstAmount: row.igst_amount,
+          totalAmount: row.total_amount,
+          itcEligible: row.itc_eligible,
+          paymentMode: row.payment_mode,
+          reference: row.reference,
+          notes: row.notes
+        });
+      }
+
       async function loadCloudData(showNotify = false) {
         if (!sb || !currentUser) return;
         try {
@@ -2619,6 +2748,7 @@
             sb.from('products').select('*').order('name', { ascending: true }),
             sb.from('documents').select('*').order('doc_date', { ascending: false }),
             sb.from('payments').select('*').order('payment_date', { ascending: false }),
+            sb.from('expenses').select('*').order('expense_date', { ascending: false }),
             sb.from('doc_counters').select('*')
           ];
           if (role === 'admin') {
@@ -2629,7 +2759,7 @@
           for (const res of results) {
             if (res.error) throw res.error;
           }
-          const [setRes, cliRes, prdRes, docRes, payRes, cntRes, teamRes] = results;
+          const [setRes, cliRes, prdRes, docRes, payRes, expRes, cntRes, teamRes] = results;
 
           let settingsObj = null;
           if (!setRes.data) {
@@ -2660,6 +2790,7 @@
             products: (prdRes.data || []).map(rowToProduct),
             documents: (docRes.data || []).map(rowToDoc),
             payments: (payRes.data || []).map(rowToPayment),
+            expenses: (expRes.data || []).map(rowToExpense),
             counters
           };
 
@@ -2733,12 +2864,14 @@
         const paymentsToInsert = norm.payments
           .map(p => ({ ...p, id: uuid(), invoiceId: docIdMap.get(p.invoiceId) || '' }))
           .filter(p => Boolean(p.invoiceId) && p.amount > 0);
+        const expensesToInsert = (norm.expenses || []).map(e => ({ ...e, id: uuid() }));
 
         if (!canManageSettings()) throw new Error('Only Admin can import or replace workspace data.');
         if (replaceExisting) {
           const nilUuid = '00000000-0000-0000-0000-000000000000';
           const delSteps = [
             sb.from('payments').delete().neq('id', nilUuid),
+            sb.from('expenses').delete().neq('id', nilUuid),
             sb.from('documents').delete().neq('id', nilUuid),
             sb.from('clients').delete().neq('id', nilUuid),
             sb.from('products').delete().neq('id', nilUuid),
@@ -2779,6 +2912,10 @@
           const r = await sb.from('payments').insert(paymentsToInsert.map(p => paymentToRow(p, uidVal)));
           if (r.error) throw r.error;
         }
+        if (expensesToInsert.length > 0) {
+          const r = await sb.from('expenses').insert(expensesToInsert.map(e => expenseToRow(e, uidVal)));
+          if (r.error) throw r.error;
+        }
 
         const counterRows = [];
         for (const dt of ['invoice', 'quotation', 'credit_note']) {
@@ -2800,7 +2937,7 @@
         if (!canManageSettings()) throw new Error('Only Admin can clear workspace records.');
         const uidVal = currentUser.id;
         const nilUuid = '00000000-0000-0000-0000-000000000000';
-        for (const tbl of ['payments', 'documents', 'clients', 'products', 'doc_counters']) {
+        for (const tbl of ['payments', 'expenses', 'documents', 'clients', 'products', 'doc_counters']) {
           const r = await sb.from(tbl).delete().neq('id', nilUuid);
           if (r.error) throw r.error;
         }
@@ -3300,6 +3437,7 @@
         { id: 'quotations', group: 'Billing', label: 'Quotations / Proforma', icon: '<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h4"/>' },
         { id: 'credit_notes', group: 'Billing', label: 'Credit Notes', icon: '<path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/><path d="M9 14h6M16 5l4 4m0-4l-4 4"/>' },
         { id: 'payments', group: 'Billing', label: 'Payments', icon: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M7 15h3"/>' },
+        { id: 'expenses', group: 'Billing', label: 'Expenses & ITC', icon: '<path d="M4 4h16v16l-3-2-3 2-2-2-2 2-3-2-3 2V4z"/><path d="M8 9h8M8 13h5"/>' },
         { id: 'clients', group: 'Directory', label: 'Clients', icon: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>' },
         { id: 'products', group: 'Directory', label: 'Products / Services', icon: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.27 6.96L12 12.01l8.73-5.05M12 22.08V12"/>' },
         { id: 'reports', group: 'Insights', label: 'Reports & GST', icon: '<path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/>' },
@@ -3369,7 +3507,7 @@
       function renderTopbar() {
         const titles = {
           dashboard: 'Dashboard', invoices: 'Invoices', quotations: 'Quotations & Proforma Invoices',
-          credit_notes: 'Credit Notes', payments: 'Payments Ledger', clients: 'Clients',
+          credit_notes: 'Credit Notes', payments: 'Payments Ledger', expenses: 'Expenses & Input GST (ITC)', clients: 'Clients',
           products: 'Products & Services', reports: 'Reports & GST Filing', users: 'Team & Access (RBAC)', settings: 'Settings & Backup',
           editor: ui.editingDoc ? (ui.editingDoc.id ? 'Edit ' : 'New ') + (ui.editingDoc.docType === 'quotation' ? 'Quotation / Proforma' : ui.editingDoc.docType === 'credit_note' ? 'Credit Note' : 'Tax Invoice') : 'Document Editor',
           preview: 'Document Preview & Export'
@@ -3380,6 +3518,13 @@
         if (ui.route === 'editor' || ui.route === 'preview' || ui.route === 'settings') { actionsEl.innerHTML = ''; return; }
         if (ui.route === 'users') {
           actionsEl.innerHTML = canManageUsers() ? `<button class="btn btn-primary" data-action="open-user-modal">+ Add Team Member</button>` : '';
+          return;
+        }
+        if (ui.route === 'expenses') {
+          const r = RBAC_ROLES[userRole()];
+          actionsEl.innerHTML = canRecordExpenses()
+            ? `<button class="btn btn-primary" data-action="open-expense-modal">+ Add Expense</button>`
+            : `<span class="badge ${r ? r.badgeClass : 'badge-draft'}">${esc(r ? r.label : 'Read-Only')}</span>`;
           return;
         }
         if (!canWriteDocs()) {
@@ -3408,6 +3553,7 @@
           case 'quotations': view.innerHTML = renderDocumentsView('quotation'); break;
           case 'credit_notes': view.innerHTML = renderDocumentsView('credit_note'); break;
           case 'payments': view.innerHTML = renderPaymentsView(); break;
+          case 'expenses': view.innerHTML = renderExpensesView(); break;
           case 'clients': view.innerHTML = renderClientsView(); break;
           case 'products': view.innerHTML = renderProductsView(); break;
           case 'reports': view.innerHTML = renderReportsView(); break;
@@ -3422,6 +3568,102 @@
       /* ============================================================
          10. DASHBOARD & SVG MONTHLY REVENUE CHART
       ============================================================ */
+      function computePeriodGstAndPnl({ from = '0000-01-01', to = '9999-12-31', includeDrafts = false } = {}) {
+        const filterDocs = (docType) => db.documents
+          .filter(d => d.docType === docType && (includeDrafts ? true : d.status !== 'draft') && d.date >= from && d.date <= to)
+          .sort((a, b) => a.date.localeCompare(b.date) || a.docNumber.localeCompare(b.docNumber));
+
+        const invoices = filterDocs('invoice');
+        const creditNotes = filterDocs('credit_note');
+        const expenses = (db.expenses || [])
+          .filter(e => (e.date || '') >= from && (e.date || '') <= to)
+          .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.vendorName || '').localeCompare(b.vendorName || ''));
+
+        let outTaxable = 0, outCgst = 0, outSgst = 0, outIgst = 0, outGrandTotal = 0;
+        let cnTaxable = 0, cnCgst = 0, cnSgst = 0, cnIgst = 0, cnGrandTotal = 0;
+        const rateMap = {};
+
+        const addToRateMap = (rateBreakup, sign) => {
+          for (const rb of rateBreakup) {
+            if (!rateMap[rb.gstRate]) rateMap[rb.gstRate] = { gstRate: rb.gstRate, taxable: 0, cgst: 0, sgst: 0, igst: 0, totalTax: 0 };
+            rateMap[rb.gstRate].taxable = round2(rateMap[rb.gstRate].taxable + rb.taxableValue * sign);
+            rateMap[rb.gstRate].cgst = round2(rateMap[rb.gstRate].cgst + rb.cgst * sign);
+            rateMap[rb.gstRate].sgst = round2(rateMap[rb.gstRate].sgst + rb.sgst * sign);
+            rateMap[rb.gstRate].igst = round2(rateMap[rb.gstRate].igst + rb.igst * sign);
+            rateMap[rb.gstRate].totalTax = round2(rateMap[rb.gstRate].totalTax + rb.totalTax * sign);
+          }
+        };
+
+        for (const inv of invoices) {
+          const c = calculateDocumentTotals(inv);
+          outTaxable = round2(outTaxable + c.taxableTotal);
+          outCgst = round2(outCgst + c.totalCgst);
+          outSgst = round2(outSgst + c.totalSgst);
+          outIgst = round2(outIgst + c.totalIgst);
+          outGrandTotal = round2(outGrandTotal + c.grandTotal);
+          addToRateMap(c.rateBreakup, 1);
+        }
+
+        for (const cn of creditNotes) {
+          const c = calculateDocumentTotals(cn);
+          cnTaxable = round2(cnTaxable + c.taxableTotal);
+          cnCgst = round2(cnCgst + c.totalCgst);
+          cnSgst = round2(cnSgst + c.totalSgst);
+          cnIgst = round2(cnIgst + c.totalIgst);
+          cnGrandTotal = round2(cnGrandTotal + c.grandTotal);
+          addToRateMap(c.rateBreakup, -1);
+        }
+
+        let expTaxable = 0, expCgst = 0, expSgst = 0, expIgst = 0, expGrandTotal = 0;
+        let itcCgst = 0, itcSgst = 0, itcIgst = 0, blockedGst = 0;
+
+        for (const e of expenses) {
+          expTaxable = round2(expTaxable + (Number(e.taxableAmount) || 0));
+          expCgst = round2(expCgst + (Number(e.cgstAmount) || 0));
+          expSgst = round2(expSgst + (Number(e.sgstAmount) || 0));
+          expIgst = round2(expIgst + (Number(e.igstAmount) || 0));
+          expGrandTotal = round2(expGrandTotal + (Number(e.totalAmount) || 0));
+          const gstSum = round2((Number(e.cgstAmount) || 0) + (Number(e.sgstAmount) || 0) + (Number(e.igstAmount) || 0));
+          if (e.itcEligible && e.gstType !== 'nongst') {
+            itcCgst = round2(itcCgst + (Number(e.cgstAmount) || 0));
+            itcSgst = round2(itcSgst + (Number(e.sgstAmount) || 0));
+            itcIgst = round2(itcIgst + (Number(e.igstAmount) || 0));
+          } else {
+            blockedGst = round2(blockedGst + gstSum);
+          }
+        }
+
+        const outTotalGst = round2(outCgst + outSgst + outIgst);
+        const cnTotalGst = round2(cnCgst + cnSgst + cnIgst);
+        const netTaxableSales = round2(outTaxable - cnTaxable);
+        const netOutCgst = round2(outCgst - cnCgst);
+        const netOutSgst = round2(outSgst - cnSgst);
+        const netOutIgst = round2(outIgst - cnIgst);
+        const netOutGst = round2(netOutCgst + netOutSgst + netOutIgst);
+        const netSalesGrand = round2(outGrandTotal - cnGrandTotal);
+        const expTotalGst = round2(expCgst + expSgst + expIgst);
+        const itcTotal = round2(itcCgst + itcSgst + itcIgst);
+        const netProfitExclGst = round2(netTaxableSales - expTaxable);
+        const netCashflowInclGst = round2(netSalesGrand - expGrandTotal);
+        const netPayCgst = round2(netOutCgst - itcCgst);
+        const netPaySgst = round2(netOutSgst - itcSgst);
+        const netPayIgst = round2(netOutIgst - itcIgst);
+        const netGstPayable = round2(netOutGst - itcTotal);
+        const rateRows = Object.values(rateMap).sort((a, b) => a.gstRate - b.gstRate);
+
+        return {
+          invoices, creditNotes, expenses,
+          outTaxable, outCgst, outSgst, outIgst, outTotalGst, outGrandTotal,
+          cnTaxable, cnCgst, cnSgst, cnIgst, cnTotalGst, cnGrandTotal,
+          netTaxableSales, netOutCgst, netOutSgst, netOutIgst, netOutGst, netSalesGrand,
+          expTaxable, expCgst, expSgst, expIgst, expTotalGst, expGrandTotal,
+          itcCgst, itcSgst, itcIgst, itcTotal, blockedGst,
+          netProfitExclGst, netCashflowInclGst,
+          netPayCgst, netPaySgst, netPayIgst, netGstPayable,
+          rateRows
+        };
+      }
+
       function renderDashboardView() {
         const invoices = db.documents.filter(d => d.docType === 'invoice');
         const activeInvoices = invoices.filter(d => d.status !== 'draft');
@@ -3446,6 +3688,9 @@
 
         const creditTotal = round2(creditNotes.reduce((s, c) => s + calculateDocumentTotals(c).grandTotal, 0));
         const draftCount = invoices.filter(d => d.status === 'draft').length;
+        const fy = getFinancialYearInfo(todayISO(), db.settings.fyStartMonth);
+        const fyFrom = `${fy.startYear}-${String(db.settings.fyStartMonth || 4).padStart(2, '0')}-01`;
+        const fyPnl = computePeriodGstAndPnl({ from: fyFrom, to: todayISO(), includeDrafts: false });
         const topClients = Object.values(clientMap).sort((a, b) => b.invoiced - a.invoiced).slice(0, 5);
         const recentInvoices = [...invoices].sort((a, b) => b.date.localeCompare(a.date) || b.docNumber.localeCompare(a.docNumber)).slice(0, 6);
 
@@ -3485,6 +3730,43 @@
             </div>
             <div class="kpi-value tabular ${totalOverdue > 0 ? 'text-danger' : ''}">${esc(formatINR(totalOverdue))}</div>
             <div class="kpi-meta">${overdueCount} overdue invoice${overdueCount === 1 ? '' : 's'}</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:20px;">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Profit &amp; Loss and Net GST Estimate — FY ${esc(fy.fyLong)}</h2>
+              <div class="text-light" style="font-size:12px;">Income (Sales less Credit Notes) vs. Recorded Expenses &amp; Input Tax Credit (ITC)</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              ${canRecordExpenses() ? `<button class="btn btn-sm btn-outline" data-action="open-expense-modal">+ Add Expense</button>` : ''}
+              <button class="btn btn-sm btn-secondary" data-action="open-profit-gst-report">P&amp;L &amp; GSTR-3B Report</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;">
+              <div style="background:var(--bg-subtle);border:1px solid var(--border-color);border-radius:10px;padding:12px 14px;">
+                <div class="text-muted" style="font-size:12px;font-weight:600;">Net Sales Income (Excl. GST)</div>
+                <div class="tabular fw-700" style="font-size:19px;margin:4px 0;">${esc(formatINR(fyPnl.netTaxableSales))}</div>
+                <div class="text-light" style="font-size:11.5px;">Gross incl. GST: ${esc(formatINR(fyPnl.netSalesGrand))}</div>
+              </div>
+              <div style="background:var(--bg-subtle);border:1px solid var(--border-color);border-radius:10px;padding:12px 14px;">
+                <div class="text-muted" style="font-size:12px;font-weight:600;">Business Expenses (Excl. GST)</div>
+                <div class="tabular fw-700" style="font-size:19px;margin:4px 0;">${esc(formatINR(fyPnl.expTaxable))}</div>
+                <div class="text-light" style="font-size:11.5px;">Total incl. GST: ${esc(formatINR(fyPnl.expGrandTotal))} (${fyPnl.expenses.length} bills)</div>
+              </div>
+              <div style="background:var(--bg-subtle);border:1px solid var(--border-color);border-radius:10px;padding:12px 14px;">
+                <div class="text-muted" style="font-size:12px;font-weight:600;">Net Profit / (Loss)</div>
+                <div class="tabular fw-700 ${fyPnl.netProfitExclGst >= 0 ? 'text-success' : 'text-danger'}" style="font-size:19px;margin:4px 0;">${esc(formatINR(fyPnl.netProfitExclGst))}</div>
+                <div class="text-light" style="font-size:11.5px;">${fyPnl.netTaxableSales > 0 ? `${Math.round((fyPnl.netProfitExclGst / fyPnl.netTaxableSales) * 100)}% operating margin` : 'Add invoices & expenses'}</div>
+              </div>
+              <div style="background:var(--bg-subtle);border:1px solid var(--border-color);border-radius:10px;padding:12px 14px;">
+                <div class="text-muted" style="font-size:12px;font-weight:600;">${fyPnl.netGstPayable >= 0 ? 'Net GST Payable (GSTR-3B)' : 'Available ITC Credit Balance'}</div>
+                <div class="tabular fw-700 ${fyPnl.netGstPayable > 0 ? 'text-danger' : 'text-success'}" style="font-size:19px;margin:4px 0;">${esc(formatINR(Math.abs(fyPnl.netGstPayable)))}</div>
+                <div class="text-light" style="font-size:11.5px;">Output ${esc(formatINR(fyPnl.netOutGst))} − ITC ${esc(formatINR(fyPnl.itcTotal))}</div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -4577,6 +4859,263 @@
       `;
       }
 
+      function renderExpensesView() {
+        const q = (ui.expenseSearch || '').trim().toLowerCase();
+        const cat = ui.expenseCatFilter || 'all';
+        const gstF = ui.expenseGstFilter || 'all';
+
+        const filtered = (db.expenses || []).filter(e => {
+          if (cat !== 'all' && e.category !== cat) return false;
+          if (gstF === 'itc' && !(e.itcEligible && e.gstType !== 'nongst')) return false;
+          if (gstF === 'intra' && e.gstType !== 'intra') return false;
+          if (gstF === 'inter' && e.gstType !== 'inter') return false;
+          if (gstF === 'nongst' && e.gstType !== 'nongst') return false;
+          if (!q) return true;
+          return [e.vendorName, e.vendorGstin, e.billNumber, e.category, e.reference, e.notes, e.paymentMode].some(v => (v || '').toLowerCase().includes(q));
+        }).sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.billNumber || '').localeCompare(a.billNumber || ''));
+
+        let sumTaxable = 0, sumGst = 0, sumItc = 0, sumTotal = 0;
+        for (const e of filtered) {
+          const gstAmt = round2((Number(e.cgstAmount) || 0) + (Number(e.sgstAmount) || 0) + (Number(e.igstAmount) || 0));
+          sumTaxable = round2(sumTaxable + (Number(e.taxableAmount) || 0));
+          sumGst = round2(sumGst + gstAmt);
+          if (e.itcEligible && e.gstType !== 'nongst') sumItc = round2(sumItc + gstAmt);
+          sumTotal = round2(sumTotal + (Number(e.totalAmount) || 0));
+        }
+
+        const catOptions = Array.from(new Set([...EXPENSE_CATEGORIES, ...(db.expenses || []).map(e => e.category).filter(Boolean)]));
+
+        return `
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <div class="search-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg><input class="input" id="expense-search-input" type="search" placeholder="Search vendor, bill #, GSTIN, ref..." value="${esc(ui.expenseSearch)}" /></div>
+            <select class="select" id="expense-cat-filter" style="width:auto;min-width:170px;">
+              <option value="all" ${cat === 'all' ? 'selected' : ''}>All Categories</option>
+              ${catOptions.map(c => `<option value="${esc(c)}" ${cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+            </select>
+            <select class="select" id="expense-gst-filter" style="width:auto;min-width:165px;">
+              <option value="all" ${gstF === 'all' ? 'selected' : ''}>All GST / ITC Types</option>
+              <option value="itc" ${gstF === 'itc' ? 'selected' : ''}>ITC Eligible Only</option>
+              <option value="intra" ${gstF === 'intra' ? 'selected' : ''}>Intra-State (CGST+SGST)</option>
+              <option value="inter" ${gstF === 'inter' ? 'selected' : ''}>Inter-State (IGST)</option>
+              <option value="nongst" ${gstF === 'nongst' ? 'selected' : ''}>Non-GST Bills</option>
+            </select>
+          </div>
+          <div class="fw-700 tabular" style="font-size:13px;">Shown Total: <span>${esc(formatINR(sumTotal))}</span> · ITC: <span class="text-success">${esc(formatINR(sumItc))}</span></div>
+        </div>
+        <div class="card"><div class="table-wrap">
+          ${filtered.length === 0 ? `<div class="empty-state">No expenses match your filters.${canRecordExpenses() ? ' Click <strong>+ Add Expense</strong> to log vendor bills &amp; Input GST.' : ''}</div>` : `
+            <table>
+              <thead><tr><th>Date</th><th>Vendor / Bill #</th><th>Category</th><th>GST Split</th><th class="text-right">Taxable</th><th class="text-right">Input GST</th><th>ITC</th><th class="text-right">Total</th><th class="text-right">Actions</th></tr></thead>
+              <tbody>
+                ${filtered.map(e => {
+                  const gstAmt = round2((Number(e.cgstAmount) || 0) + (Number(e.sgstAmount) || 0) + (Number(e.igstAmount) || 0));
+                  const gstMeta = e.gstType === 'nongst' ? 'Non-GST' : e.gstType === 'inter' ? `IGST ${e.gstRate}%` : `CGST+SGST ${e.gstRate}%`;
+                  return `
+                    <tr>
+                      <td class="tabular">${esc(formatDateIN(e.date))}</td>
+                      <td>
+                        <div class="fw-700">${esc(e.vendorName || '—')}</div>
+                        <div class="text-light tabular" style="font-size:11.5px;">${e.billNumber ? `Bill: ${esc(e.billNumber)}` : 'No bill #'}${e.vendorGstin ? ` · ${esc(e.vendorGstin)}` : ''}</div>
+                      </td>
+                      <td>
+                        <div>${esc(e.category)}</div>
+                        <div class="text-light" style="font-size:11.5px;">${esc(e.paymentMode)}${e.reference ? ` · ${esc(e.reference)}` : ''}</div>
+                      </td>
+                      <td><span class="badge ${e.gstType === 'nongst' ? 'badge-draft' : 'badge-sent'}">${esc(gstMeta)}</span></td>
+                      <td class="text-right tabular">${esc(formatINR(e.taxableAmount))}</td>
+                      <td class="text-right tabular">${esc(formatINR(gstAmt))}</td>
+                      <td>${e.itcEligible && e.gstType !== 'nongst' ? '<span class="badge badge-paid">Eligible</span>' : '<span class="badge badge-draft">No ITC</span>'}</td>
+                      <td class="text-right tabular fw-700">${esc(formatINR(e.totalAmount))}</td>
+                      <td class="text-right"><div style="display:inline-flex;gap:4px;">${canRecordExpenses() ? `<button class="btn btn-sm btn-outline" data-action="open-expense-modal" data-id="${esc(e.id)}">Edit</button>` : ''}${canDeleteRecords() ? `<button class="btn btn-sm btn-danger-outline" data-action="delete-expense" data-id="${esc(e.id)}">Del</button>` : ''}${!canRecordExpenses() && !canDeleteRecords() ? '<span class="text-light">View Only</span>' : ''}</div></td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+              <tfoot>
+                <tr style="background:var(--bg-subtle);font-weight:700;">
+                  <td colspan="4">Filtered Total (${filtered.length} bills)</td>
+                  <td class="text-right tabular">${esc(formatINR(sumTaxable))}</td>
+                  <td class="text-right tabular">${esc(formatINR(sumGst))}</td>
+                  <td class="text-success tabular">${esc(formatINR(sumItc))}</td>
+                  <td class="text-right tabular">${esc(formatINR(sumTotal))}</td>
+                  <td></td>
+                </tr>
+              </tfoot>
+            </table>
+          `}
+        </div></div>
+      `;
+      }
+
+      function openExpenseModal(expenseId = '') {
+        if (!canRecordExpenses()) { showToast('Read-only access: your role cannot record or edit expenses.', 'error'); return; }
+        const existing = expenseId ? (db.expenses || []).find(x => x.id === expenseId) : null;
+        const compCode = String((db.settings && db.settings.stateCode) || '37').padStart(2, '0');
+        const form = existing ? { ...existing } : normalizeExpenseObj({
+          id: '',
+          date: todayISO(),
+          vendorName: '',
+          vendorGstin: '',
+          billNumber: '',
+          category: EXPENSE_CATEGORIES[0],
+          gstType: 'intra',
+          placeOfSupplyCode: compCode,
+          taxableAmount: '',
+          gstRate: Number(db.settings.defaultGstRate ?? 18),
+          itcEligible: true,
+          paymentMode: 'UPI',
+          reference: '',
+          notes: ''
+        }, compCode);
+        const catOptions = Array.from(new Set([...EXPENSE_CATEGORIES, form.category].filter(Boolean)));
+        const initTax = calculateExpenseTax(existing ? form.taxableAmount : 0, form.gstRate, form.gstType);
+
+        openModal({
+          title: existing ? 'Edit Business Expense' : 'Record Business Expense & Input GST',
+          size: 'modal-lg',
+          bodyHTML: `
+          <div class="form-grid">
+            <div class="form-group"><label class="form-label">Vendor / Supplier Name *</label><input class="input" id="exp-vendor" value="${esc(form.vendorName)}" placeholder="e.g. Amazon Web Services / Landlord / Vendor" /></div>
+            <div class="form-group"><label class="form-label">Vendor GSTIN (if B2B GST Bill)</label><input class="input tabular" id="exp-gstin" value="${esc(form.vendorGstin)}" placeholder="15-char GSTIN or leave blank" /></div>
+            <div class="form-group"><label class="form-label">Bill / Vendor Invoice #</label><input class="input" id="exp-bill" value="${esc(form.billNumber)}" placeholder="e.g. AWS/26-27/1042" /></div>
+            <div class="form-group"><label class="form-label">Expense Date *</label><input class="input" id="exp-date" type="date" value="${esc(form.date)}" /></div>
+            <div class="form-group"><label class="form-label">Category *</label><select class="select" id="exp-category">${catOptions.map(c => `<option value="${esc(c)}" ${form.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+            <div class="form-group"><label class="form-label">Payment Mode</label><select class="select" id="exp-mode">${PAYMENT_MODES.map(mode => `<option value="${esc(mode)}" ${form.paymentMode === mode ? 'selected' : ''}>${esc(mode)}</option>`).join('')}</select></div>
+            <div class="form-group"><label class="form-label">GST Supply Type *</label><select class="select" id="exp-gst-type"><option value="intra" ${form.gstType === 'intra' ? 'selected' : ''}>Intra-State (CGST + SGST)</option><option value="inter" ${form.gstType === 'inter' ? 'selected' : ''}>Inter-State (IGST)</option><option value="nongst" ${form.gstType === 'nongst' ? 'selected' : ''}>Non-GST / Unregistered</option></select></div>
+            <div class="form-group"><label class="form-label">Vendor / Supply State</label><select class="select" id="exp-pos">${INDIAN_STATES.map(s => `<option value="${s.code}" ${form.placeOfSupplyCode === s.code ? 'selected' : ''}>${s.code} — ${esc(s.name)}</option>`).join('')}</select></div>
+            <div class="form-group"><label class="form-label">Taxable Amount (₹ Excl. GST) *</label><input class="input tabular" id="exp-taxable" type="number" min="0.01" step="0.01" value="${existing ? form.taxableAmount : ''}" placeholder="0.00" /></div>
+            <div class="form-group"><label class="form-label">GST Rate (%)</label><select class="select" id="exp-rate">${GST_RATES.map(r => `<option value="${r}" ${Number(form.gstRate) === r ? 'selected' : ''}>${r}% GST</option>`).join('')}</select></div>
+            <div class="form-group"><label class="form-label">Total Bill Amount (₹ Incl. GST)</label><input class="input tabular" id="exp-total" type="number" min="0" step="0.01" value="${existing ? initTax.totalAmount : ''}" placeholder="Auto or type total incl. GST" /></div>
+            <div class="form-group" style="justify-content:flex-end;"><label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:600;padding:8px 0;"><input type="checkbox" id="exp-itc" ${form.itcEligible && form.gstType !== 'nongst' ? 'checked' : ''} />Eligible for Input GST Credit (ITC)</label></div>
+            <div class="form-group col-span-2">
+              <div id="exp-tax-preview" style="background:var(--bg-subtle);border:1px solid var(--border-color);border-radius:10px;padding:10px 14px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;font-size:13px;"></div>
+            </div>
+            <div class="form-group"><label class="form-label">UTR / Reference #</label><input class="input" id="exp-ref" value="${esc(form.reference)}" placeholder="Transaction / Card / UTR ref" /></div>
+            <div class="form-group"><label class="form-label">Notes</label><input class="input" id="exp-notes" value="${esc(form.notes)}" placeholder="Optional remarks" /></div>
+          </div>
+        `,
+          footerHTML: `<button class="btn btn-outline" data-action="close-modal">Cancel</button><button class="btn btn-primary" id="save-expense-btn">${existing ? 'Update Expense' : 'Save Expense'}</button>`
+        });
+
+        const gstinEl = document.getElementById('exp-gstin');
+        const gstTypeEl = document.getElementById('exp-gst-type');
+        const posEl = document.getElementById('exp-pos');
+        const taxableEl = document.getElementById('exp-taxable');
+        const rateEl = document.getElementById('exp-rate');
+        const totalEl = document.getElementById('exp-total');
+        const itcEl = document.getElementById('exp-itc');
+        const previewEl = document.getElementById('exp-tax-preview');
+
+        const refreshTaxPreview = (syncTotal = true) => {
+          const gType = gstTypeEl.value;
+          const isNonGst = gType === 'nongst';
+          rateEl.disabled = isNonGst;
+          itcEl.disabled = isNonGst;
+          if (isNonGst) {
+            rateEl.value = '0';
+            itcEl.checked = false;
+          }
+          const tax = calculateExpenseTax(Number(taxableEl.value) || 0, Number(rateEl.value) || 0, gType);
+          if (syncTotal && (taxableEl.value !== '' || existing)) totalEl.value = tax.totalAmount;
+          const itcClaimable = !isNonGst && itcEl.checked ? tax.totalGst : 0;
+          const splitText = gType === 'inter'
+            ? `IGST: <strong>${esc(formatINR(tax.igstAmount))}</strong>`
+            : gType === 'intra'
+              ? `CGST: <strong>${esc(formatINR(tax.cgstAmount))}</strong> · SGST: <strong>${esc(formatINR(tax.sgstAmount))}</strong>`
+              : 'Non-GST (₹0.00 Tax)';
+          previewEl.innerHTML = `
+            <div>${splitText}</div>
+            <div>Claimable ITC: <strong class="${itcClaimable > 0 ? 'text-success' : 'text-muted'}">${esc(formatINR(itcClaimable))}</strong></div>
+            <div>Grand Total: <strong class="tabular">${esc(formatINR(tax.totalAmount))}</strong></div>
+          `;
+        };
+
+        gstinEl.addEventListener('blur', () => {
+          const val = gstinEl.value.trim().toUpperCase();
+          if (val.length >= 2 && VALID_STATE_CODES.has(val.slice(0, 2))) {
+            const st = val.slice(0, 2);
+            posEl.value = st;
+            if (gstTypeEl.value !== 'nongst') {
+              gstTypeEl.value = st === compCode ? 'intra' : 'inter';
+              refreshTaxPreview(true);
+            }
+          }
+        });
+        posEl.addEventListener('change', () => {
+          if (gstTypeEl.value !== 'nongst') {
+            gstTypeEl.value = posEl.value === compCode ? 'intra' : 'inter';
+            refreshTaxPreview(true);
+          }
+        });
+        gstTypeEl.addEventListener('change', () => {
+          if (gstTypeEl.value !== 'nongst' && Number(rateEl.value) === 0 && !existing) {
+            rateEl.value = String(db.settings.defaultGstRate ?? 18);
+            itcEl.checked = true;
+          }
+          refreshTaxPreview(true);
+        });
+        rateEl.addEventListener('change', () => refreshTaxPreview(true));
+        itcEl.addEventListener('change', () => refreshTaxPreview(false));
+        taxableEl.addEventListener('input', () => refreshTaxPreview(true));
+        totalEl.addEventListener('input', () => {
+          const tot = Math.max(0, Number(totalEl.value) || 0);
+          const rate = gstTypeEl.value === 'nongst' ? 0 : Math.max(0, Number(rateEl.value) || 0);
+          taxableEl.value = rate > 0 ? round2(tot / (1 + rate / 100)) : round2(tot);
+          refreshTaxPreview(false);
+        });
+        refreshTaxPreview(false);
+
+        document.getElementById('save-expense-btn').addEventListener('click', async () => {
+          const vendorName = document.getElementById('exp-vendor').value.trim();
+          const gstCheck = validateGSTIN(gstinEl.value, true);
+          const billNumber = document.getElementById('exp-bill').value.trim();
+          const date = document.getElementById('exp-date').value || todayISO();
+          const category = document.getElementById('exp-category').value;
+          const paymentMode = document.getElementById('exp-mode').value;
+          const gstType = gstTypeEl.value;
+          const placeOfSupplyCode = posEl.value;
+          const taxableAmount = round2(Number(taxableEl.value));
+          const gstRate = gstType === 'nongst' ? 0 : Number(rateEl.value || 0);
+          const itcEligible = gstType !== 'nongst' && itcEl.checked;
+          const reference = document.getElementById('exp-ref').value.trim();
+          const notes = document.getElementById('exp-notes').value.trim();
+
+          if (!vendorName) { showToast('Vendor / Supplier name is required.', 'error'); return; }
+          if (!gstCheck.ok) { showToast(gstCheck.error, 'error'); return; }
+          if (!(taxableAmount > 0)) { showToast('Taxable amount must be greater than ₹0.', 'error'); return; }
+
+          const payload = normalizeExpenseObj({
+            id: existing ? existing.id : uuid(),
+            date, vendorName, vendorGstin: gstCheck.value, billNumber, category,
+            gstType, placeOfSupplyCode, taxableAmount, gstRate, itcEligible,
+            paymentMode, reference, notes
+          }, compCode);
+
+          const btn = document.getElementById('save-expense-btn');
+          btn.disabled = true; btn.textContent = 'Saving...';
+          const row = expenseToRow(payload, currentUser.id);
+          const res = existing
+            ? await sb.from('expenses').update(row).eq('id', payload.id)
+            : await sb.from('expenses').insert(row);
+          if (res.error) {
+            btn.disabled = false; btn.textContent = existing ? 'Update Expense' : 'Save Expense';
+            showToast(res.error.message, 'error'); return;
+          }
+
+          if (existing) {
+            const idx = db.expenses.findIndex(x => x.id === existing.id);
+            if (idx !== -1) db.expenses[idx] = payload;
+          } else {
+            db.expenses.unshift(payload);
+          }
+          db.expenses.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+          closeModal();
+          showToast(existing ? 'Expense updated.' : 'Expense saved to Supabase.');
+          render();
+        });
+      }
+
       function getClientOutstanding(clientId) {
         let invoiced = 0, balance = 0, count = 0;
         for (const d of db.documents) {
@@ -4763,8 +5302,21 @@
         return db.documents.filter(d => d.docType === docType && (ui.reportIncludeDrafts ? true : d.status !== 'draft') && d.date >= from && d.date <= to).sort((a, b) => a.date.localeCompare(b.date) || a.docNumber.localeCompare(b.docNumber));
       }
 
+      function getFilteredReportExpenses() {
+        const from = ui.reportFrom || '0000-01-01', to = ui.reportTo || '9999-12-31';
+        return (db.expenses || [])
+          .filter(e => (e.date || '') >= from && (e.date || '') <= to)
+          .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.vendorName || '').localeCompare(b.vendorName || ''));
+      }
+
       function renderReportsView() {
-        const tab = ui.reportTab || 'sales', invoices = getFilteredReportDocs('invoice'), creditNotes = getFilteredReportDocs('credit_note');
+        const tab = ui.reportTab || 'sales';
+        const period = computePeriodGstAndPnl({
+          from: ui.reportFrom || '0000-01-01',
+          to: ui.reportTo || '9999-12-31',
+          includeDrafts: Boolean(ui.reportIncludeDrafts)
+        });
+        const invoices = period.invoices;
         let body = '';
         if (tab === 'sales') {
           let sumTaxable = 0, sumCgst = 0, sumSgst = 0, sumIgst = 0, sumGrand = 0, sumPaid = 0, sumDue = 0;
@@ -4779,35 +5331,86 @@
           <div class="table-wrap">${rows.length === 0 ? `<div class="empty-state">No invoices in this date range.</div>` : `<table><thead><tr><th>Date</th><th>Invoice #</th><th>Client</th><th>GSTIN</th><th class="text-right">Taxable</th><th class="text-right">CGST</th><th class="text-right">SGST</th><th class="text-right">IGST</th><th class="text-right">Total</th><th class="text-right">Paid</th><th class="text-right">Balance</th></tr></thead><tbody>${rows.map(({ inv, m }) => `<tr><td class="tabular">${esc(formatDateIN(inv.date))}</td><td><button class="btn btn-ghost btn-sm fw-600" style="padding:2px 4px;" data-action="preview-doc" data-id="${esc(inv.id)}">${esc(inv.docNumber)}</button></td><td>${esc((inv.clientSnapshot && (inv.clientSnapshot.company || inv.clientSnapshot.name)) || '—')}</td><td class="tabular">${esc((inv.clientSnapshot && inv.clientSnapshot.gstin) || 'Not Registered')}</td><td class="text-right tabular">${esc(formatINR(m.taxableTotal))}</td><td class="text-right tabular">${esc(formatINR(m.totalCgst))}</td><td class="text-right tabular">${esc(formatINR(m.totalSgst))}</td><td class="text-right tabular">${esc(formatINR(m.totalIgst))}</td><td class="text-right tabular fw-700">${esc(formatINR(m.grandTotal))}</td><td class="text-right tabular text-success">${esc(formatINR(m.paidAmount))}</td><td class="text-right tabular ${m.balanceDue > 0.01 ? 'text-danger fw-600' : ''}">${esc(formatINR(m.balanceDue))}</td></tr>`).join('')}</tbody><tfoot><tr style="background:var(--bg-subtle);font-weight:700;"><td colspan="4">Total</td><td class="text-right tabular">${esc(formatINR(sumTaxable))}</td><td class="text-right tabular">${esc(formatINR(sumCgst))}</td><td class="text-right tabular">${esc(formatINR(sumSgst))}</td><td class="text-right tabular">${esc(formatINR(sumIgst))}</td><td class="text-right tabular">${esc(formatINR(sumGrand))}</td><td class="text-right tabular text-success">${esc(formatINR(sumPaid))}</td><td class="text-right tabular text-danger">${esc(formatINR(sumDue))}</td></tr></tfoot></table>`}</div></div>
         `;
         } else if (tab === 'gst') {
-          let outTaxable = 0, outCgst = 0, outSgst = 0, outIgst = 0, cnTaxable = 0, cnCgst = 0, cnSgst = 0, cnIgst = 0;
-          const rateSummary = {};
-          for (const inv of invoices) {
-            const c = calculateDocumentTotals(inv);
-            outTaxable = round2(outTaxable + c.taxableTotal); outCgst = round2(outCgst + c.totalCgst); outSgst = round2(outSgst + c.totalSgst); outIgst = round2(outIgst + c.totalIgst);
-            for (const rb of c.rateBreakup) {
-              if (!rateSummary[rb.gstRate]) rateSummary[rb.gstRate] = { gstRate: rb.gstRate, taxable: 0, cgst: 0, sgst: 0, igst: 0 };
-              rateSummary[rb.gstRate].taxable = round2(rateSummary[rb.gstRate].taxable + rb.taxableValue);
-              rateSummary[rb.gstRate].cgst = round2(rateSummary[rb.gstRate].cgst + rb.cgst);
-              rateSummary[rb.gstRate].sgst = round2(rateSummary[rb.gstRate].sgst + rb.sgst);
-              rateSummary[rb.gstRate].igst = round2(rateSummary[rb.gstRate].igst + rb.igst);
-            }
-          }
-          for (const cn of creditNotes) {
-            const c = calculateDocumentTotals(cn);
-            cnTaxable = round2(cnTaxable + c.taxableTotal); cnCgst = round2(cnCgst + c.totalCgst); cnSgst = round2(cnSgst + c.totalSgst); cnIgst = round2(cnIgst + c.totalIgst);
-          }
-          const netCgst = round2(outCgst - cnCgst), netSgst = round2(outSgst - cnSgst), netIgst = round2(outIgst - cnIgst), netTotalGst = round2(netCgst + netSgst + netIgst);
-          const rateRows = Object.values(rateSummary).sort((a, b) => a.gstRate - b.gstRate);
-
+          const { outCgst, outSgst, outIgst, cnCgst, cnSgst, cnIgst, netTaxableSales, netOutCgst, netOutSgst, netOutIgst, netOutGst, rateRows } = period;
           body = `
           <div class="kpi-grid">
-            <div class="kpi-card"><div class="kpi-top"><span>CGST Collected (Net)</span></div><div class="kpi-value tabular">${esc(formatINR(netCgst))}</div><div class="kpi-meta">Gross: ${esc(formatINR(outCgst))}${cnCgst > 0 ? ` · CN: -${esc(formatINR(cnCgst))}` : ''}</div></div>
-            <div class="kpi-card kpi-outstanding"><div class="kpi-top"><span>SGST Collected (Net)</span></div><div class="kpi-value tabular">${esc(formatINR(netSgst))}</div><div class="kpi-meta">Gross: ${esc(formatINR(outSgst))}${cnSgst > 0 ? ` · CN: -${esc(formatINR(cnSgst))}` : ''}</div></div>
-            <div class="kpi-card"><div class="kpi-top"><span>IGST Collected (Net)</span></div><div class="kpi-value tabular">${esc(formatINR(netIgst))}</div><div class="kpi-meta">Gross: ${esc(formatINR(outIgst))}${cnIgst > 0 ? ` · CN: -${esc(formatINR(cnIgst))}` : ''}</div></div>
-            <div class="kpi-card kpi-paid"><div class="kpi-top"><span>Total Net GST Liability</span></div><div class="kpi-value tabular text-success">${esc(formatINR(netTotalGst))}</div><div class="kpi-meta">Net Taxable: ${esc(formatINR(round2(outTaxable - cnTaxable)))}</div></div>
+            <div class="kpi-card"><div class="kpi-top"><span>CGST Collected (Net)</span></div><div class="kpi-value tabular">${esc(formatINR(netOutCgst))}</div><div class="kpi-meta">Gross: ${esc(formatINR(outCgst))}${cnCgst > 0 ? ` · CN: -${esc(formatINR(cnCgst))}` : ''}</div></div>
+            <div class="kpi-card kpi-outstanding"><div class="kpi-top"><span>SGST Collected (Net)</span></div><div class="kpi-value tabular">${esc(formatINR(netOutSgst))}</div><div class="kpi-meta">Gross: ${esc(formatINR(outSgst))}${cnSgst > 0 ? ` · CN: -${esc(formatINR(cnSgst))}` : ''}</div></div>
+            <div class="kpi-card"><div class="kpi-top"><span>IGST Collected (Net)</span></div><div class="kpi-value tabular">${esc(formatINR(netOutIgst))}</div><div class="kpi-meta">Gross: ${esc(formatINR(outIgst))}${cnIgst > 0 ? ` · CN: -${esc(formatINR(cnIgst))}` : ''}</div></div>
+            <div class="kpi-card kpi-paid"><div class="kpi-top"><span>Total Net Output GST</span></div><div class="kpi-value tabular text-success">${esc(formatINR(netOutGst))}</div><div class="kpi-meta">Net Taxable: ${esc(formatINR(netTaxableSales))}</div></div>
           </div>
-          <div class="card"><div class="card-header"><div><h2 class="card-title">GST Rate-Wise Breakup (GSTR-1 Summary)</h2></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-sm btn-outline" data-action="export-report" data-report="gst" data-fmt="csv">Export GST CSV</button><button class="btn btn-sm btn-secondary" data-action="export-report" data-report="gst" data-fmt="xlsx">Export Excel (.xlsx)</button></div></div>
+          <div class="card"><div class="card-header"><div><h2 class="card-title">GST Rate-Wise Breakup (GSTR-1 Summary, Net of Credit Notes)</h2></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-sm btn-outline" data-action="export-report" data-report="gst" data-fmt="csv">Export GST CSV</button><button class="btn btn-sm btn-secondary" data-action="export-report" data-report="gst" data-fmt="xlsx">Export Excel (.xlsx)</button></div></div>
           <div class="table-wrap">${rateRows.length === 0 ? `<div class="empty-state">No GST records in selected period.</div>` : `<table><thead><tr><th>GST Slab</th><th class="text-right">Taxable Value</th><th class="text-right">CGST</th><th class="text-right">SGST</th><th class="text-right">IGST</th><th class="text-right">Total Tax</th></tr></thead><tbody>${rateRows.map(r => `<tr><td class="fw-700">${r.gstRate}% GST</td><td class="text-right tabular">${esc(formatINR(r.taxable))}</td><td class="text-right tabular">${esc(formatINR(r.cgst))}</td><td class="text-right tabular">${esc(formatINR(r.sgst))}</td><td class="text-right tabular">${esc(formatINR(r.igst))}</td><td class="text-right tabular fw-700">${esc(formatINR(round2(r.cgst + r.sgst + r.igst)))}</td></tr>`).join('')}</tbody></table>`}</div></div>
+        `;
+        } else if (tab === 'expenses') {
+          const exps = period.expenses;
+          body = `
+          <div class="kpi-grid">
+            <div class="kpi-card"><div class="kpi-top"><span>Expenses (Excl. GST)</span></div><div class="kpi-value tabular">${esc(formatINR(period.expTaxable))}</div><div class="kpi-meta">${exps.length} expense bills in range</div></div>
+            <div class="kpi-card kpi-paid"><div class="kpi-top"><span>Eligible Input GST (ITC)</span></div><div class="kpi-value tabular text-success">${esc(formatINR(period.itcTotal))}</div><div class="kpi-meta">CGST ${esc(formatINR(period.itcCgst))} · SGST ${esc(formatINR(period.itcSgst))} · IGST ${esc(formatINR(period.itcIgst))}</div></div>
+            <div class="kpi-card kpi-outstanding"><div class="kpi-top"><span>Non-ITC / Unregistered GST</span></div><div class="kpi-value tabular">${esc(formatINR(period.blockedGst))}</div><div class="kpi-meta">Non-claimable GST / Non-GST bills</div></div>
+            <div class="kpi-card"><div class="kpi-top"><span>Total Expense Outflow</span></div><div class="kpi-value tabular fw-700">${esc(formatINR(period.expGrandTotal))}</div><div class="kpi-meta">Total Tax Paid: ${esc(formatINR(period.expTotalGst))}</div></div>
+          </div>
+          <div class="card"><div class="card-header"><div><h2 class="card-title">Expense &amp; Input GST Register</h2><div class="text-light" style="font-size:12px;">${exps.length} expenses from ${esc(formatDateIN(ui.reportFrom))} to ${esc(formatDateIN(ui.reportTo))}</div></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-sm btn-outline" data-action="export-report" data-report="expenses" data-fmt="csv">Export CSV</button><button class="btn btn-sm btn-secondary" data-action="export-report" data-report="expenses" data-fmt="xlsx">Export Excel (.xlsx)</button></div></div>
+          <div class="table-wrap">${exps.length === 0 ? `<div class="empty-state">No expenses in this date range.</div>` : `<table><thead><tr><th>Date</th><th>Vendor</th><th>GSTIN</th><th>Bill #</th><th>Category</th><th class="text-right">Taxable</th><th class="text-right">CGST</th><th class="text-right">SGST</th><th class="text-right">IGST</th><th>ITC</th><th class="text-right">Total</th></tr></thead><tbody>${exps.map(e => `<tr><td class="tabular">${esc(formatDateIN(e.date))}</td><td class="fw-600">${esc(e.vendorName)}</td><td class="tabular">${esc(e.vendorGstin || '—')}</td><td class="tabular">${esc(e.billNumber || '—')}</td><td>${esc(e.category)}</td><td class="text-right tabular">${esc(formatINR(e.taxableAmount))}</td><td class="text-right tabular">${esc(formatINR(e.cgstAmount))}</td><td class="text-right tabular">${esc(formatINR(e.sgstAmount))}</td><td class="text-right tabular">${esc(formatINR(e.igstAmount))}</td><td>${e.itcEligible && e.gstType !== 'nongst' ? '<span class="badge badge-paid">Yes</span>' : '<span class="badge badge-draft">No</span>'}</td><td class="text-right tabular fw-700">${esc(formatINR(e.totalAmount))}</td></tr>`).join('')}</tbody><tfoot><tr style="background:var(--bg-subtle);font-weight:700;"><td colspan="5">Total</td><td class="text-right tabular">${esc(formatINR(period.expTaxable))}</td><td class="text-right tabular">${esc(formatINR(period.expCgst))}</td><td class="text-right tabular">${esc(formatINR(period.expSgst))}</td><td class="text-right tabular">${esc(formatINR(period.expIgst))}</td><td class="text-success tabular">${esc(formatINR(period.itcTotal))}</td><td class="text-right tabular">${esc(formatINR(period.expGrandTotal))}</td></tr></tfoot></table>`}</div></div>
+        `;
+        } else if (tab === 'profit_gst') {
+          const marginPct = period.netTaxableSales > 0 ? Math.round((period.netProfitExclGst / period.netTaxableSales) * 100) : 0;
+          const gstRow = (label, outVal, itcVal, netVal, bold = false) => `
+            <tr ${bold ? 'style="background:var(--bg-subtle);font-weight:700;"' : ''}>
+              <td>${esc(label)}</td>
+              <td class="text-right tabular">${esc(formatINR(outVal))}</td>
+              <td class="text-right tabular text-success">${esc(formatINR(itcVal))}</td>
+              <td class="text-right tabular fw-700 ${netVal > 0.009 ? 'text-danger' : 'text-success'}">${netVal >= 0 ? esc(formatINR(netVal)) : `(${esc(formatINR(Math.abs(netVal)))}) ITC Credit`}</td>
+            </tr>`;
+          body = `
+          <div class="kpi-grid">
+            <div class="kpi-card"><div class="kpi-top"><span>Net Taxable Income</span></div><div class="kpi-value tabular">${esc(formatINR(period.netTaxableSales))}</div><div class="kpi-meta">${period.invoices.length} invoices${period.creditNotes.length ? ` · ${period.creditNotes.length} CN` : ''} · Gross ${esc(formatINR(period.netSalesGrand))}</div></div>
+            <div class="kpi-card kpi-outstanding"><div class="kpi-top"><span>Taxable Expenses</span></div><div class="kpi-value tabular">${esc(formatINR(period.expTaxable))}</div><div class="kpi-meta">${period.expenses.length} bills · Incl. GST ${esc(formatINR(period.expGrandTotal))}</div></div>
+            <div class="kpi-card ${period.netProfitExclGst >= 0 ? 'kpi-paid' : 'kpi-overdue'}"><div class="kpi-top"><span>Net Profit / (Loss)</span></div><div class="kpi-value tabular ${period.netProfitExclGst >= 0 ? 'text-success' : 'text-danger'}">${esc(formatINR(period.netProfitExclGst))}</div><div class="kpi-meta">${marginPct}% margin · Net cashflow ${esc(formatINR(period.netCashflowInclGst))}</div></div>
+            <div class="kpi-card ${period.netGstPayable > 0 ? 'kpi-overdue' : 'kpi-paid'}"><div class="kpi-top"><span>${period.netGstPayable >= 0 ? 'Net GST Payable' : 'Net ITC Carryforward'}</span></div><div class="kpi-value tabular ${period.netGstPayable > 0 ? 'text-danger' : 'text-success'}">${esc(formatINR(Math.abs(period.netGstPayable)))}</div><div class="kpi-meta">Output ${esc(formatINR(period.netOutGst))} − ITC ${esc(formatINR(period.itcTotal))}</div></div>
+          </div>
+
+          <div class="dash-grid">
+            <div class="card">
+              <div class="card-header">
+                <div><h2 class="card-title">Income vs. Expenses (Profit &amp; Loss)</h2><div class="text-light" style="font-size:12px;">${esc(formatDateIN(ui.reportFrom))} to ${esc(formatDateIN(ui.reportTo))}</div></div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-sm btn-outline" data-action="export-report" data-report="profit_gst" data-fmt="csv">Export CSV</button><button class="btn btn-sm btn-secondary" data-action="export-report" data-report="profit_gst" data-fmt="xlsx">Export Excel (.xlsx)</button></div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Statement Line Item</th><th class="text-right">Excl. GST</th><th class="text-right">GST Component</th><th class="text-right">Total Value</th></tr></thead>
+                  <tbody>
+                    <tr><td>Gross Invoiced Sales (${period.invoices.length})</td><td class="text-right tabular">${esc(formatINR(period.outTaxable))}</td><td class="text-right tabular">${esc(formatINR(period.outTotalGst))}</td><td class="text-right tabular">${esc(formatINR(period.outGrandTotal))}</td></tr>
+                    <tr><td>Less: Credit Notes (${period.creditNotes.length})</td><td class="text-right tabular text-danger">-${esc(formatINR(period.cnTaxable))}</td><td class="text-right tabular text-danger">-${esc(formatINR(period.cnTotalGst))}</td><td class="text-right tabular text-danger">-${esc(formatINR(period.cnGrandTotal))}</td></tr>
+                    <tr style="background:var(--bg-subtle);font-weight:700;"><td>Net Revenue from Operations</td><td class="text-right tabular">${esc(formatINR(period.netTaxableSales))}</td><td class="text-right tabular">${esc(formatINR(period.netOutGst))}</td><td class="text-right tabular">${esc(formatINR(period.netSalesGrand))}</td></tr>
+                    <tr><td>Less: Business Expenses (${period.expenses.length})</td><td class="text-right tabular">${esc(formatINR(period.expTaxable))}</td><td class="text-right tabular">${esc(formatINR(period.expTotalGst))}</td><td class="text-right tabular">${esc(formatINR(period.expGrandTotal))}</td></tr>
+                    <tr style="background:var(--bg-subtle);font-weight:700;"><td>Net Operating Profit / (Loss)</td><td class="text-right tabular ${period.netProfitExclGst >= 0 ? 'text-success' : 'text-danger'}">${esc(formatINR(period.netProfitExclGst))}</td><td class="text-right tabular">${esc(formatINR(period.netGstPayable))}</td><td class="text-right tabular">${esc(formatINR(period.netCashflowInclGst))}</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div><h2 class="card-title">GSTR-3B Offset Summary (Output GST − Input ITC)</h2><div class="text-light" style="font-size:12px;">Eligible Input Tax Credit vs. Net Outward Tax</div></div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>GST Head</th><th class="text-right">Output GST</th><th class="text-right">Input ITC</th><th class="text-right">Net Payable / (Credit)</th></tr></thead>
+                  <tbody>
+                    ${gstRow('CGST (Central GST)', period.netOutCgst, period.itcCgst, period.netPayCgst)}
+                    ${gstRow('SGST (State GST)', period.netOutSgst, period.itcSgst, period.netPaySgst)}
+                    ${gstRow('IGST (Integrated GST)', period.netOutIgst, period.itcIgst, period.netPayIgst)}
+                    ${gstRow('Total GST Position', period.netOutGst, period.itcTotal, period.netGstPayable, true)}
+                  </tbody>
+                </table>
+              </div>
+              <div class="card-body" style="padding-top:10px;">
+                <div class="text-light" style="font-size:12px;">Head-wise estimate only. While filing GSTR-3B, surplus IGST credit may cross-offset CGST/SGST liabilities; CGST and SGST credits do not cross-offset each other.${period.blockedGst > 0 ? ` Non-ITC / Blocked expense GST in period: ${esc(formatINR(period.blockedGst))}.` : ''}</div>
+              </div>
+            </div>
+          </div>
         `;
         } else {
           const clientStats = db.clients.map(c => {
@@ -4830,8 +5433,14 @@
         }
 
         return `
-        <div class="tabs"><button class="tab-btn ${tab === 'sales' ? 'active' : ''}" data-action="set-report-tab" data-tab="sales">Sales Register</button><button class="tab-btn ${tab === 'gst' ? 'active' : ''}" data-action="set-report-tab" data-tab="gst">GST Summary (CGST/SGST/IGST)</button><button class="tab-btn ${tab === 'outstanding' ? 'active' : ''}" data-action="set-report-tab" data-tab="outstanding">Client Outstanding</button></div>
-        ${tab !== 'outstanding' ? `<div class="card card-body" style="margin-bottom:16px;padding:14px 18px;"><div style="display:flex;align-items:end;gap:12px;flex-wrap:wrap;"><div class="form-group"><label class="form-label">From Date</label><input class="input" type="date" id="rep-from" value="${esc(ui.reportFrom)}" /></div><div class="form-group"><label class="form-label">To Date</label><input class="input" type="date" id="rep-to" value="${esc(ui.reportTo)}" /></div><label style="display:inline-flex;align-items:center;gap:6px;padding-bottom:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="rep-drafts" ${ui.reportIncludeDrafts ? 'checked' : ''} />Include Drafts</label><div style="display:flex;gap:6px;flex-wrap:wrap;margin-left:auto;"><button class="btn btn-sm btn-outline" data-action="report-preset" data-preset="month">This Month</button><button class="btn btn-sm btn-outline" data-action="report-preset" data-preset="fy">Current FY</button><button class="btn btn-sm btn-outline" data-action="report-preset" data-preset="all">All Time</button></div></div></div>` : ''}
+        <div class="tabs">
+          <button class="tab-btn ${tab === 'sales' ? 'active' : ''}" data-action="set-report-tab" data-tab="sales">Sales Register</button>
+          <button class="tab-btn ${tab === 'gst' ? 'active' : ''}" data-action="set-report-tab" data-tab="gst">Output GST (GSTR-1)</button>
+          <button class="tab-btn ${tab === 'expenses' ? 'active' : ''}" data-action="set-report-tab" data-tab="expenses">Expense Register (ITC)</button>
+          <button class="tab-btn ${tab === 'profit_gst' ? 'active' : ''}" data-action="set-report-tab" data-tab="profit_gst">Income vs Expense &amp; Net GST</button>
+          <button class="tab-btn ${tab === 'outstanding' ? 'active' : ''}" data-action="set-report-tab" data-tab="outstanding">Client Outstanding</button>
+        </div>
+        ${tab !== 'outstanding' ? `<div class="card card-body" style="margin-bottom:16px;padding:14px 18px;"><div style="display:flex;align-items:end;gap:12px;flex-wrap:wrap;"><div class="form-group"><label class="form-label">From Date</label><input class="input" type="date" id="rep-from" value="${esc(ui.reportFrom)}" /></div><div class="form-group"><label class="form-label">To Date</label><input class="input" type="date" id="rep-to" value="${esc(ui.reportTo)}" /></div>${tab !== 'expenses' ? `<label style="display:inline-flex;align-items:center;gap:6px;padding-bottom:8px;cursor:pointer;font-size:13px;"><input type="checkbox" id="rep-drafts" ${ui.reportIncludeDrafts ? 'checked' : ''} />Include Drafts</label>` : ''}<div style="display:flex;gap:6px;flex-wrap:wrap;margin-left:auto;"><button class="btn btn-sm btn-outline" data-action="report-preset" data-preset="month">This Month</button><button class="btn btn-sm btn-outline" data-action="report-preset" data-preset="fy">Current FY</button><button class="btn btn-sm btn-outline" data-action="report-preset" data-preset="all">All Time</button></div></div></div>` : ''}
         ${body}
       `;
       }
@@ -4849,6 +5458,50 @@
             const c = calculateDocumentTotals(d), cl = d.clientSnapshot || {}, sign = d.docType === 'credit_note' ? -1 : 1;
             return { 'Document Type': d.docType === 'credit_note' ? 'Credit Note' : 'Tax Invoice', 'Document Number': d.docNumber, 'Date': d.date, 'Receiver Name': cl.company || cl.name || '', 'Receiver GSTIN': cl.gstin || 'Not Registered', 'Place of Supply': `${d.placeOfSupplyCode}-${d.placeOfSupplyName}`, 'Supply Type': c.isIntraState ? 'Intra-State (CGST+SGST)' : 'Inter-State (IGST)', 'Taxable Value': round2(c.taxableTotal * sign), 'CGST': round2(c.totalCgst * sign), 'SGST': round2(c.totalSgst * sign), 'IGST': round2(c.totalIgst * sign), 'Total GST': round2(c.totalTax * sign), 'Invoice Value': round2(c.grandTotal * sign) };
           });
+        }
+        if (reportType === 'expenses') {
+          return getFilteredReportExpenses().map(e => {
+            const totalGst = round2((Number(e.cgstAmount) || 0) + (Number(e.sgstAmount) || 0) + (Number(e.igstAmount) || 0));
+            const eligibleItc = e.itcEligible && e.gstType !== 'nongst' ? totalGst : 0;
+            return {
+              'Date': e.date,
+              'Vendor Name': e.vendorName,
+              'Vendor GSTIN': e.vendorGstin || 'Not Registered',
+              'Bill Number': e.billNumber,
+              'Category': e.category,
+              'Place of Supply': `${e.placeOfSupplyCode}-${e.placeOfSupplyName}`,
+              'GST Type': e.gstType === 'inter' ? 'Inter-State (IGST)' : e.gstType === 'intra' ? 'Intra-State (CGST+SGST)' : 'Non-GST',
+              'GST Rate %': e.gstRate,
+              'Taxable Value': e.taxableAmount,
+              'CGST': e.cgstAmount,
+              'SGST': e.sgstAmount,
+              'IGST': e.igstAmount,
+              'Total GST': totalGst,
+              'ITC Eligible': e.itcEligible && e.gstType !== 'nongst' ? 'Yes' : 'No',
+              'Eligible ITC': eligibleItc,
+              'Total Amount': e.totalAmount,
+              'Payment Mode': e.paymentMode,
+              'Reference': e.reference,
+              'Notes': e.notes
+            };
+          });
+        }
+        if (reportType === 'profit_gst') {
+          const p = computePeriodGstAndPnl({
+            from: ui.reportFrom || '0000-01-01',
+            to: ui.reportTo || '9999-12-31',
+            includeDrafts: Boolean(ui.reportIncludeDrafts)
+          });
+          return [
+            { Section: 'Profit & Loss', Description: 'Gross Invoiced Sales', 'Taxable / Excl GST': p.outTaxable, CGST: p.outCgst, SGST: p.outSgst, IGST: p.outIgst, 'Total / Net GST': p.outTotalGst, 'Gross / Net Impact': p.outGrandTotal },
+            { Section: 'Profit & Loss', Description: 'Less: Credit Notes', 'Taxable / Excl GST': -p.cnTaxable, CGST: -p.cnCgst, SGST: -p.cnSgst, IGST: -p.cnIgst, 'Total / Net GST': -p.cnTotalGst, 'Gross / Net Impact': -p.cnGrandTotal },
+            { Section: 'Profit & Loss', Description: 'Net Revenue from Operations', 'Taxable / Excl GST': p.netTaxableSales, CGST: p.netOutCgst, SGST: p.netOutSgst, IGST: p.netOutIgst, 'Total / Net GST': p.netOutGst, 'Gross / Net Impact': p.netSalesGrand },
+            { Section: 'Profit & Loss', Description: 'Less: Business Expenses', 'Taxable / Excl GST': p.expTaxable, CGST: p.expCgst, SGST: p.expSgst, IGST: p.expIgst, 'Total / Net GST': p.expTotalGst, 'Gross / Net Impact': p.expGrandTotal },
+            { Section: 'Profit & Loss', Description: 'Net Operating Profit / (Loss)', 'Taxable / Excl GST': p.netProfitExclGst, CGST: p.netPayCgst, SGST: p.netPaySgst, IGST: p.netPayIgst, 'Total / Net GST': p.netGstPayable, 'Gross / Net Impact': p.netCashflowInclGst },
+            { Section: 'GSTR-3B Summary', Description: 'Output GST Liability (Sales - CN)', 'Taxable / Excl GST': p.netTaxableSales, CGST: p.netOutCgst, SGST: p.netOutSgst, IGST: p.netOutIgst, 'Total / Net GST': p.netOutGst, 'Gross / Net Impact': p.netOutGst },
+            { Section: 'GSTR-3B Summary', Description: 'Less: Eligible Input Tax Credit (ITC)', 'Taxable / Excl GST': p.expTaxable, CGST: p.itcCgst, SGST: p.itcSgst, IGST: p.itcIgst, 'Total / Net GST': p.itcTotal, 'Gross / Net Impact': p.itcTotal },
+            { Section: 'GSTR-3B Summary', Description: 'Net GST Payable / (ITC Carryforward)', 'Taxable / Excl GST': 0, CGST: p.netPayCgst, SGST: p.netPaySgst, IGST: p.netPayIgst, 'Total / Net GST': p.netGstPayable, 'Gross / Net Impact': p.netGstPayable }
+          ];
         }
         if (reportType === 'outstanding') {
           return db.clients.map(c => {
@@ -5202,7 +5855,7 @@
         ${tab === 'backup' ? `
           <div class="alert-banner success"><div class="alert-banner-body"><div><strong>Supabase Cloud Connected:</strong> Signed in as <strong>${esc((currentUser && currentUser.email) || '')}</strong>. All records are persisted in PostgreSQL with Row-Level Security.</div></div></div>
           <div class="form-grid">
-            <div class="card"><div class="card-header"><h2 class="card-title">Portable Backup &amp; Export</h2></div><div class="card-body" style="display:flex;flex-direction:column;gap:12px;"><div class="text-muted" style="font-size:13px;"><strong>Clients:</strong> ${db.clients.length} · <strong>Items:</strong> ${db.products.length} · <strong>Documents:</strong> ${db.documents.length} · <strong>Payments:</strong> ${db.payments.length}</div><button class="btn btn-primary" data-action="quick-backup">Download Full JSON Backup</button><button class="btn btn-outline" data-action="export-all-invoices-csv">Export All Invoices to CSV</button></div></div>
+            <div class="card"><div class="card-header"><h2 class="card-title">Portable Backup &amp; Export</h2></div><div class="card-body" style="display:flex;flex-direction:column;gap:12px;"><div class="text-muted" style="font-size:13px;"><strong>Clients:</strong> ${db.clients.length} · <strong>Items:</strong> ${db.products.length} · <strong>Documents:</strong> ${db.documents.length} · <strong>Payments:</strong> ${db.payments.length} · <strong>Expenses:</strong> ${db.expenses.length}</div><button class="btn btn-primary" data-action="quick-backup">Download Full JSON Backup</button><button class="btn btn-outline" data-action="export-all-invoices-csv">Export All Invoices to CSV</button></div></div>
             <div class="card"><div class="card-header"><h2 class="card-title">Restore / Import JSON to Supabase</h2></div><div class="card-body" style="display:flex;flex-direction:column;gap:12px;"><div class="text-muted" style="font-size:13px;">Import any exported <code>.json</code> backup (including backups from the earlier <code>localStorage</code> version) into your Supabase database.</div><label class="btn btn-secondary" style="cursor:pointer;width:fit-content;">Choose JSON Backup File<input type="file" id="restore-json-input" accept="application/json,.json" class="hidden" /></label>${hasLegacy ? `<button class="btn btn-outline" data-action="migrate-legacy-local">Import Existing Browser localStorage Data</button>` : ''}</div></div>
             <div class="card col-span-2" style="border-color:#FECACA;"><div class="card-header"><h2 class="card-title text-danger">Database Reset &amp; Sample Data</h2></div><div class="card-body" style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between;"><div class="text-muted" style="font-size:13px;">Load sample IraSoft Technologies records into Supabase for testing, or clear records cleanly.</div><div style="display:flex;gap:10px;flex-wrap:wrap;"><button class="btn btn-outline" data-action="load-demo-data">Load Sample Demo Data</button><button class="btn btn-danger-outline" data-action="clear-demo-data">Clear All Records (Keep Settings)</button><button class="btn btn-danger" data-action="factory-reset">Reset Everything</button></div></div></div>
           </div>
@@ -5230,7 +5883,7 @@
             const normalized = normalizeDataset(parsed);
             confirmDialog({
               title: 'Import JSON Backup to Supabase', danger: false, confirmLabel: 'Replace & Import',
-              message: `Replace current cloud records with ${normalized.clients.length} clients, ${normalized.products.length} items, ${normalized.documents.length} documents, and ${normalized.payments.length} payments from this JSON file?`,
+              message: `Replace current cloud records with ${normalized.clients.length} clients, ${normalized.products.length} items, ${normalized.documents.length} documents, ${normalized.payments.length} payments, and ${normalized.expenses.length} expenses from this JSON file?`,
               onConfirm: async () => {
                 await importDatasetToSupabase(normalized, true);
                 showToast('Backup imported to Supabase successfully!');
@@ -5444,6 +6097,25 @@
             break;
           }
           case 'open-payment-modal': openPaymentModal(id); break;
+          case 'open-expense-modal': openExpenseModal(id || ''); break;
+          case 'open-profit-gst-report': ui.reportTab = 'profit_gst'; navigate('reports'); break;
+          case 'delete-expense': {
+            if (!canDeleteRecords()) { showToast('Only Admin can delete expenses.', 'error'); break; }
+            const exp = (db.expenses || []).find(x => x.id === id);
+            if (!exp) break;
+            confirmDialog({
+              title: 'Delete Expense', confirmLabel: 'Delete Expense',
+              message: `Delete expense of ${formatINR(exp.totalAmount)} paid to "${exp.vendorName}" dated ${formatDateIN(exp.date)}?`,
+              onConfirm: async () => {
+                const res = await sb.from('expenses').delete().eq('id', id);
+                if (res.error) throw res.error;
+                db.expenses = db.expenses.filter(x => x.id !== id);
+                showToast('Expense deleted.');
+                render();
+              }
+            });
+            break;
+          }
           case 'delete-payment': {
             if (!canDeleteRecords()) { showToast('Only Admin can delete payment records.', 'error'); break; }
             const pay = db.payments.find(p => p.id === id);
@@ -5551,21 +6223,30 @@
             const rType = target.dataset.report, fmt = target.dataset.fmt, rows = buildExportRows(rType), stamp = todayISO();
             if (fmt === 'xlsx') {
               const extra = [];
-              if (rType === 'gst') {
-                const rateMap = {};
-                for (const inv of getFilteredReportDocs('invoice')) {
-                  for (const rb of calculateDocumentTotals(inv).rateBreakup) {
-                    if (!rateMap[rb.gstRate]) rateMap[rb.gstRate] = { 'GST Rate %': rb.gstRate, 'Taxable Value': 0, CGST: 0, SGST: 0, IGST: 0, 'Total Tax': 0 };
-                    rateMap[rb.gstRate]['Taxable Value'] = round2(rateMap[rb.gstRate]['Taxable Value'] + rb.taxableValue);
-                    rateMap[rb.gstRate].CGST = round2(rateMap[rb.gstRate].CGST + rb.cgst);
-                    rateMap[rb.gstRate].SGST = round2(rateMap[rb.gstRate].SGST + rb.sgst);
-                    rateMap[rb.gstRate].IGST = round2(rateMap[rb.gstRate].IGST + rb.igst);
-                    rateMap[rb.gstRate]['Total Tax'] = round2(rateMap[rb.gstRate]['Total Tax'] + rb.totalTax);
-                  }
+              if (rType === 'gst' || rType === 'profit_gst') {
+                const period = computePeriodGstAndPnl({
+                  from: ui.reportFrom || '0000-01-01',
+                  to: ui.reportTo || '9999-12-31',
+                  includeDrafts: Boolean(ui.reportIncludeDrafts)
+                });
+                const rateRowsExport = period.rateRows.map(rb => ({
+                  'GST Rate %': rb.gstRate,
+                  'Taxable Value': rb.taxable,
+                  CGST: rb.cgst,
+                  SGST: rb.sgst,
+                  IGST: rb.igst,
+                  'Total Tax': rb.totalTax
+                }));
+                if (rType === 'gst') {
+                  extra.push({ name: 'Rate Summary', rows: rateRowsExport });
+                } else {
+                  extra.push({ name: 'Sales & Credit Notes', rows: buildExportRows('gst') });
+                  extra.push({ name: 'Expense & ITC Register', rows: buildExportRows('expenses') });
+                  extra.push({ name: 'Outward Rate Summary', rows: rateRowsExport });
                 }
-                extra.push({ name: 'Rate Summary', rows: Object.values(rateMap).sort((a, b) => a['GST Rate %'] - b['GST Rate %']) });
               }
-              downloadExcel(rows, `irasoft-${rType}-${stamp}.xlsx`, rType.toUpperCase(), extra);
+              const sheetTitle = rType === 'profit_gst' ? 'GSTR-3B & P&L' : rType.toUpperCase();
+              downloadExcel(rows, `irasoft-${rType}-${stamp}.xlsx`, sheetTitle, extra);
             } else downloadCSV(rows, `irasoft-${rType}-${stamp}.csv`);
             break;
           }
@@ -5697,7 +6378,8 @@
           'doc-search-input': k => { ui.docSearch = k; },
           'client-search-input': k => { ui.clientSearch = k; },
           'product-search-input': k => { ui.productSearch = k; },
-          'payment-search-input': k => { ui.paymentSearch = k; }
+          'payment-search-input': k => { ui.paymentSearch = k; },
+          'expense-search-input': k => { ui.expenseSearch = k; }
         };
         if (searchHandlers[id]) {
           searchHandlers[id](e.target.value);
@@ -5729,6 +6411,8 @@
         if (id === 'doc-status-select') { ui.docFilterStatus = e.target.value; render(); return; }
         if (id === 'client-filter-select') { ui.clientFilter = e.target.value; render(); return; }
         if (id === 'product-filter-select') { ui.productFilter = e.target.value; render(); return; }
+        if (id === 'expense-cat-filter') { ui.expenseCatFilter = e.target.value; render(); return; }
+        if (id === 'expense-gst-filter') { ui.expenseGstFilter = e.target.value; render(); return; }
         if (id === 'rep-from') { ui.reportFrom = e.target.value; render(); return; }
         if (id === 'rep-to') { ui.reportTo = e.target.value; render(); return; }
         if (id === 'rep-drafts') { ui.reportIncludeDrafts = e.target.checked; render(); return; }

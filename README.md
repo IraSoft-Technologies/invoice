@@ -3,10 +3,10 @@
 Custom GST Invoicing & Billing web application for **IraSoft Technologies** (`billing.irasofttech.in`), powered by static HTML/JS + **Supabase** (PostgreSQL, Invite-Only Email/Password Auth, RBAC Row-Level Security, Edge Functions) and deployable free on **Cloudflare Pages**.
 
 ## Files
-- `index.html` — Complete self-contained responsive billing application (Dashboard, Clients, Products/Services, Invoices, Quotations/Proforma, Credit Notes, Payments, GST Reports, A4 PDF/Print, UPI QR, and Admin **Team & Access** RBAC portal).
+- `index.html` — Complete self-contained responsive billing application (Dashboard P&L & Net GST summary, Clients, Products/Services, Invoices, Quotations/Proforma, Credit Notes, Payments, Expenses & Input GST/ITC, GSTR-1 & GSTR-3B Reports + Excel/CSV exports, A4 PDF/Print, UPI QR, and Admin **Team & Access** RBAC portal).
 - `logo.png`, `favicon.png`, `favicon.ico` — Official **IraSoft Technologies** logo and browser/mobile favicons.
 - `config.js` — Supabase Project URL and public publishable key.
-- `supabase-schema.sql` — PostgreSQL schema with `public.user_profiles`, `private.get_my_role()`, singleton `company_settings`, indexes, triggers, and RBAC RLS policies.
+- `supabase-schema.sql` — PostgreSQL schema with `public.user_profiles`, `private.get_my_role()`, singleton `company_settings`, `clients`, `products`, `documents`, `payments`, `expenses`, `doc_counters`, indexes, triggers, and RBAC RLS policies.
 - `supabase/functions/admin-users/index.ts` — Admin-only Edge Function (`verify_jwt: true`) to create, edit roles/active status, reset passwords, and delete users.
 - `supabase/functions/send-document-email/index.ts` — Automated transactional email Edge Function (`verify_jwt: true`, Resend API + attached PDF) that automatically emails confirmed invoices and quotations/proformas to clients.
 
