@@ -5339,7 +5339,7 @@
             <div class="kpi-card"><div class="kpi-top"><span>IGST Collected (Net)</span></div><div class="kpi-value tabular">${esc(formatINR(netOutIgst))}</div><div class="kpi-meta">Gross: ${esc(formatINR(outIgst))}${cnIgst > 0 ? ` · CN: -${esc(formatINR(cnIgst))}` : ''}</div></div>
             <div class="kpi-card kpi-paid"><div class="kpi-top"><span>Total Net Output GST</span></div><div class="kpi-value tabular text-success">${esc(formatINR(netOutGst))}</div><div class="kpi-meta">Net Taxable: ${esc(formatINR(netTaxableSales))}</div></div>
           </div>
-          <div class="card"><div class="card-header"><div><h2 class="card-title">GST Rate-Wise Breakup (GSTR-1 Summary, Net of Credit Notes)</h2></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-sm btn-outline" data-action="export-report" data-report="gst" data-fmt="csv">Export GST CSV</button><button class="btn btn-sm btn-secondary" data-action="export-report" data-report="gst" data-fmt="xlsx">Export Excel (.xlsx)</button></div></div>
+          <div class="card"><div class="card-header"><div><h2 class="card-title">GST Rate-Wise Breakup (GSTR-1 Summary, Net of Credit Notes)</h2><div class="text-light" style="font-size:12px;">Includes B2B, B2CL (&gt; ₹1 Lakh inter-state), B2CS, Credit Notes, HSN/SAC &amp; Document Summary</div></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-sm btn-outline" data-action="export-report" data-report="gst" data-fmt="csv">Export GST CSV</button><button class="btn btn-sm btn-secondary" data-action="export-report" data-report="gst" data-fmt="xlsx">Export Excel (.xlsx)</button><button class="btn btn-sm btn-primary" data-action="download-gstr1-json">Download GSTR-1 JSON</button></div></div>
           <div class="table-wrap">${rateRows.length === 0 ? `<div class="empty-state">No GST records in selected period.</div>` : `<table><thead><tr><th>GST Slab</th><th class="text-right">Taxable Value</th><th class="text-right">CGST</th><th class="text-right">SGST</th><th class="text-right">IGST</th><th class="text-right">Total Tax</th></tr></thead><tbody>${rateRows.map(r => `<tr><td class="fw-700">${r.gstRate}% GST</td><td class="text-right tabular">${esc(formatINR(r.taxable))}</td><td class="text-right tabular">${esc(formatINR(r.cgst))}</td><td class="text-right tabular">${esc(formatINR(r.sgst))}</td><td class="text-right tabular">${esc(formatINR(r.igst))}</td><td class="text-right tabular fw-700">${esc(formatINR(round2(r.cgst + r.sgst + r.igst)))}</td></tr>`).join('')}</tbody></table>`}</div></div>
         `;
         } else if (tab === 'expenses') {
@@ -5541,6 +5541,250 @@
         for (const ex of extraSheets) if (ex && Array.isArray(ex.rows) && ex.rows.length > 0) window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(ex.rows), ex.name);
         window.XLSX.writeFile(wb, filename);
         showToast(`Exported ${filename}`);
+      }
+
+      function formatDateDDMMYYYY(isoDate) {
+        const parts = String(isoDate || '').split('-');
+        return parts.length === 3 ? `${parts[2]}-${parts[1]}-${parts[0]}` : String(isoDate || '');
+      }
+
+      function mapUnitToUQC(unit, hsnSac) {
+        const hsn = String(hsnSac || '').trim();
+        const u = String(unit || '').trim().toLowerCase();
+        if (hsn.startsWith('99') || ['hrs', 'hr', 'hour', 'hours', 'days', 'day', 'months', 'month', 'project', 'license'].includes(u)) {
+          return 'NA';
+        }
+        const map = { nos: 'NOS', no: 'NOS', pcs: 'PCS', set: 'SET', unit: 'UNT', units: 'UNT', kg: 'KGS', kgs: 'KGS', 'sq.ft': 'SQF', sqft: 'SQF' };
+        return map[u] || 'OTH';
+      }
+
+      function buildGstr1RateItems(calc, includeCgstSgst = true) {
+        return calc.rateBreakup.map((rb, idx) => ({
+          num: idx + 1,
+          itm_det: includeCgstSgst
+            ? {
+                rt: rb.gstRate,
+                txval: round2(rb.taxableValue),
+                iamt: round2(rb.igst),
+                camt: round2(rb.cgst),
+                samt: round2(rb.sgst),
+                csamt: 0
+              }
+            : {
+                rt: rb.gstRate,
+                txval: round2(rb.taxableValue),
+                iamt: round2(rb.igst),
+                csamt: 0
+              }
+        }));
+      }
+
+      function buildGstr1Payload(opts = {}) {
+        const gstCheck = validateGSTIN((db.settings && db.settings.gstin) || '', false);
+        if (!gstCheck.ok || gstCheck.value === 'Not Registered') {
+          return { ok: false, error: 'Configure a valid 15-character Company GSTIN in Settings → Company & Tax before downloading GSTR-1 JSON.' };
+        }
+        const from = opts.from || ui.reportFrom || '0000-01-01';
+        const to = opts.to || ui.reportTo || '9999-12-31';
+        const includeDrafts = opts.includeDrafts !== undefined ? Boolean(opts.includeDrafts) : Boolean(ui.reportIncludeDrafts);
+        const period = computePeriodGstAndPnl({ from, to, includeDrafts });
+        if (period.invoices.length === 0 && period.creditNotes.length === 0) {
+          return { ok: false, error: 'No Tax Invoices or Credit Notes found in the selected period.' };
+        }
+
+        const refDate = (to && to !== '9999-12-31' && /^\d{4}-\d{2}-\d{2}$/.test(to)) ? to : (period.invoices[period.invoices.length - 1] || period.creditNotes[0]).date;
+        const [yrStr, moStr] = refDate.split('-');
+        const fp = `${moStr}${yrStr}`;
+        const compCode = String((db.settings && db.settings.stateCode) || '37').padStart(2, '0');
+        const isRegGstin = (val) => {
+          const chk = validateGSTIN(val || '', false);
+          return chk.ok && chk.value !== 'Not Registered' ? chk.value : '';
+        };
+
+        const b2bMap = {}, b2clMap = {}, b2csMap = {}, cdnrMap = {}, cdnur = [];
+        const hsnB2bMap = {}, hsnB2cMap = {};
+        let missingHsnCount = 0;
+
+        const addHsnLines = (targetMap, lines, sign) => {
+          for (const li of lines) {
+            const hsn = String(li.hsnSac || '').trim();
+            if (!hsn) { missingHsnCount++; continue; }
+            const uqc = mapUnitToUQC(li.unit, hsn);
+            const key = `${hsn}|${uqc}|${li.gstRate}`;
+            if (!targetMap[key]) {
+              targetMap[key] = {
+                hsn_sc: hsn,
+                desc: String(li.description || 'Services / Goods').trim().slice(0, 30),
+                uqc,
+                qty: 0,
+                rt: li.gstRate,
+                txval: 0,
+                iamt: 0,
+                camt: 0,
+                samt: 0,
+                csamt: 0
+              };
+            }
+            const row = targetMap[key];
+            if (uqc !== 'NA') row.qty = round2(row.qty + (Number(li.qty) || 0) * sign);
+            row.txval = round2(row.txval + li.taxableValue * sign);
+            row.iamt = round2(row.iamt + li.igstAmount * sign);
+            row.camt = round2(row.camt + li.cgstAmount * sign);
+            row.samt = round2(row.samt + li.sgstAmount * sign);
+          }
+        };
+
+        const addB2csLines = (calc, pos, sign) => {
+          const splyTy = calc.isIntraState ? 'INTRA' : 'INTER';
+          for (const rb of calc.rateBreakup) {
+            const key = `${splyTy}|${pos}|${rb.gstRate}`;
+            if (!b2csMap[key]) {
+              b2csMap[key] = { sply_ty: splyTy, pos, rt: rb.gstRate, txval: 0, iamt: 0, camt: 0, samt: 0, csamt: 0, typ: 'OE' };
+            }
+            b2csMap[key].txval = round2(b2csMap[key].txval + rb.taxableValue * sign);
+            b2csMap[key].iamt = round2(b2csMap[key].iamt + rb.igst * sign);
+            b2csMap[key].camt = round2(b2csMap[key].camt + rb.cgst * sign);
+            b2csMap[key].samt = round2(b2csMap[key].samt + rb.sgst * sign);
+          }
+        };
+
+        const invById = new Map(db.documents.filter(d => d.docType === 'invoice').map(d => [d.id, d]));
+
+        for (const inv of period.invoices) {
+          const calc = calculateDocumentTotals(inv);
+          const pos = String(inv.placeOfSupplyCode || compCode).padStart(2, '0');
+          const ctin = isRegGstin(inv.clientSnapshot && inv.clientSnapshot.gstin);
+          if (ctin) {
+            if (!b2bMap[ctin]) b2bMap[ctin] = { ctin, inv: [] };
+            b2bMap[ctin].inv.push({
+              inum: inv.docNumber,
+              idt: formatDateDDMMYYYY(inv.date),
+              val: round2(calc.grandTotal),
+              pos,
+              rchrg: 'N',
+              inv_typ: 'R',
+              itms: buildGstr1RateItems(calc, true)
+            });
+            addHsnLines(hsnB2bMap, calc.lines, 1);
+          } else if (!calc.isIntraState && calc.grandTotal > 100000) {
+            if (!b2clMap[pos]) b2clMap[pos] = { pos, inv: [] };
+            b2clMap[pos].inv.push({
+              inum: inv.docNumber,
+              idt: formatDateDDMMYYYY(inv.date),
+              val: round2(calc.grandTotal),
+              itms: buildGstr1RateItems(calc, false)
+            });
+            addHsnLines(hsnB2cMap, calc.lines, 1);
+          } else {
+            addB2csLines(calc, pos, 1);
+            addHsnLines(hsnB2cMap, calc.lines, 1);
+          }
+        }
+
+        for (const cn of period.creditNotes) {
+          const calc = calculateDocumentTotals(cn);
+          const pos = String(cn.placeOfSupplyCode || compCode).padStart(2, '0');
+          const ctin = isRegGstin(cn.clientSnapshot && cn.clientSnapshot.gstin);
+          const origInv = cn.linkedInvoiceId ? invById.get(cn.linkedInvoiceId) : null;
+          if (ctin) {
+            if (!cdnrMap[ctin]) cdnrMap[ctin] = { ctin, nt: [] };
+            const ntObj = {
+              ntty: 'C',
+              nt_num: cn.docNumber,
+              nt_dt: formatDateDDMMYYYY(cn.date),
+              p_gst: 'N',
+              rchrg: 'N',
+              inv_typ: 'R',
+              pos,
+              val: round2(calc.grandTotal),
+              itms: buildGstr1RateItems(calc, true)
+            };
+            if (origInv || cn.linkedInvoiceNumber) {
+              ntObj.inum = (origInv && origInv.docNumber) || cn.linkedInvoiceNumber;
+              if (origInv && origInv.date) ntObj.idt = formatDateDDMMYYYY(origInv.date);
+            }
+            cdnrMap[ctin].nt.push(ntObj);
+            addHsnLines(hsnB2bMap, calc.lines, -1);
+          } else if (!calc.isIntraState && calc.grandTotal > 100000) {
+            const noteObj = {
+              typ: 'B2CL',
+              ntty: 'C',
+              nt_num: cn.docNumber,
+              nt_dt: formatDateDDMMYYYY(cn.date),
+              pos,
+              val: round2(calc.grandTotal),
+              itms: buildGstr1RateItems(calc, false)
+            };
+            if (origInv || cn.linkedInvoiceNumber) {
+              noteObj.inum = (origInv && origInv.docNumber) || cn.linkedInvoiceNumber;
+              if (origInv && origInv.date) noteObj.idt = formatDateDDMMYYYY(origInv.date);
+            }
+            cdnur.push(noteObj);
+            addHsnLines(hsnB2cMap, calc.lines, -1);
+          } else {
+            addB2csLines(calc, pos, -1);
+            addHsnLines(hsnB2cMap, calc.lines, -1);
+          }
+        }
+
+        const finalizeHsn = (map) => Object.values(map)
+          .sort((a, b) => a.hsn_sc.localeCompare(b.hsn_sc) || a.rt - b.rt)
+          .map((row, idx) => ({ num: idx + 1, ...row }));
+
+        const b2cs = Object.values(b2csMap).map(row => row.sply_ty === 'INTRA'
+          ? { sply_ty: row.sply_ty, pos: row.pos, rt: row.rt, txval: row.txval, camt: row.camt, samt: row.samt, csamt: 0, typ: 'OE' }
+          : { sply_ty: row.sply_ty, pos: row.pos, rt: row.rt, txval: row.txval, iamt: row.iamt, csamt: 0, typ: 'OE' }
+        );
+
+        const docDet = [];
+        const addDocSeries = (docNum, list) => {
+          if (!list.length) return;
+          const nums = list.map(d => d.docNumber).sort((a, b) => a.localeCompare(b));
+          docDet.push({
+            doc_num: docNum,
+            docs: { num: 1, from: nums[0], to: nums[nums.length - 1], totnum: nums.length, cancel: 0, net_issue: nums.length }
+          });
+        };
+        addDocSeries(1, period.invoices);
+        addDocSeries(3, period.creditNotes);
+
+        const payload = {
+          gstin: gstCheck.value,
+          fp,
+          version: 'GST3.2.4',
+          hash: 'hash'
+        };
+        const b2b = Object.values(b2bMap);
+        const b2cl = Object.values(b2clMap);
+        const cdnr = Object.values(cdnrMap);
+        const hsnB2b = finalizeHsn(hsnB2bMap);
+        const hsnB2c = finalizeHsn(hsnB2cMap);
+
+        if (b2b.length) payload.b2b = b2b;
+        if (b2cl.length) payload.b2cl = b2cl;
+        if (b2cs.length) payload.b2cs = b2cs;
+        if (cdnr.length) payload.cdnr = cdnr;
+        if (cdnur.length) payload.cdnur = cdnur;
+        if (hsnB2b.length || hsnB2c.length) {
+          payload.hsn = {};
+          if (hsnB2b.length) payload.hsn.hsn_b2b = hsnB2b;
+          if (hsnB2c.length) payload.hsn.hsn_b2c = hsnB2c;
+        }
+        if (docDet.length) payload.doc_issue = { doc_det: docDet };
+
+        return { ok: true, payload, fp, missingHsnCount };
+      }
+
+      function downloadGstr1Json() {
+        const res = buildGstr1Payload();
+        if (!res.ok) { showToast(res.error, 'error'); return; }
+        const fname = `irasoft-gstr1-${res.fp}-${todayISO()}.json`;
+        triggerDownload(new Blob([JSON.stringify(res.payload, null, 2)], { type: 'application/json' }), fname);
+        if (res.missingHsnCount > 0) {
+          showToast(`Downloaded ${fname}. Note: ${res.missingHsnCount} item line(s) had no HSN/SAC code and were skipped in Table 12.`, 'warning');
+        } else {
+          showToast(`Downloaded GSTR-1 JSON (${fname}) for upload to gst.gov.in`);
+        }
       }
 
       function triggerDownload(blob, filename) {
@@ -6250,6 +6494,7 @@
             } else downloadCSV(rows, `irasoft-${rType}-${stamp}.csv`);
             break;
           }
+          case 'download-gstr1-json': downloadGstr1Json(); break;
           case 'export-all-invoices-csv': downloadCSV(buildExportRows('all_invoices'), `irasoft-all-invoices-${todayISO()}.csv`); break;
           case 'set-settings-tab': ui.settingsTab = target.dataset.tab; render(); break;
           case 'open-user-modal': openUserModal(id || ''); break;
